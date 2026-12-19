@@ -1,0 +1,11 @@
+models/
+voices/
+bench/data/
+bench/results/
+bench/.venv/
+build/
+*.log
+__pycache__/
+# generated from the reference voice (tokens and transcript): `make ref`
+tests/ref/
+tests/ref16/
