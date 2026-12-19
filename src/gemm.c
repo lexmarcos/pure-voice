@@ -91,7 +91,7 @@ typedef struct {
     cublasLtMatrixLayout_t a, b, c;
 } layouts;
 
-/* f16 (mode): 0 = all f32, 1 = W/X f16 and Y f32, 2 = W/X/Y f16 */
+/* f16 (mode): 0 = all f32, 1 = W/X f16 and Y f32, 2 = W/X/Y f16 (accumulation always f32) */
 static int mk_layouts(layouts *l, int f16, int N, int K, int ldx, int M, int ldy) {
     cudaDataType t = f16 ? CUDA_R_16F : CUDA_R_32F, ct = f16 == 2 ? CUDA_R_16F : CUDA_R_32F;
     memset(l, 0, sizeof *l);
@@ -104,7 +104,6 @@ static void rm_layouts(layouts *l) {
     if (l->c) cublasLtMatrixLayoutDestroy(l->c);
 }
 
-/* desc for the f32 verification model: no TF32 */
 static cublasLtMatmulDesc_t desc_for(pv_gemm *g, int f16) {
     static cublasLtMatmulDesc_t d32;
     if (f16) return g->desc;
@@ -115,6 +114,12 @@ static cublasLtMatmulDesc_t desc_for(pv_gemm *g, int f16) {
         cublasLtMatmulDescSetAttribute(d32, CUBLASLT_MATMUL_DESC_TRANSB, &tb, sizeof tb);
     }
     return d32;
+}
+
+static cublasStatus_t run_lt(pv_gemm *g, cublasLtMatmulDesc_t d, const layouts *l, const cublasLtMatmulAlgo_t *algo,
+                             const void *W, const void *X, void *Y, float beta) {
+    const float one = 1.0f;
+    return cublasLtMatmul(g->lt, d, &one, W, l->a, X, l->b, &beta, Y, l->c, Y, l->c, algo, g->ws, PV_GEMM_WS, g->st);
 }
 
 static int heuristic(pv_gemm *g, cublasLtMatmulDesc_t d, const layouts *l, cublasLtMatmulAlgo_t *out, int want,
@@ -146,7 +151,6 @@ static const entry *lookup(const pv_gemm *g, int f16, int N, int K, int mb) {
 int pv_gemm_run(pv_gemm *g, int f16, const void *W, int N, int K, const void *X, int ldx, int M, void *Y, int ldy,
                 float beta) {
     layouts l;
-    const float one = 1.0f;
     cublasLtMatmulDesc_t d = desc_for(g, f16);
     if (mk_layouts(&l, f16, N, K, ldx, M, ldy)) {
         rm_layouts(&l);
@@ -162,56 +166,46 @@ int pv_gemm_run(pv_gemm *g, int f16, const void *W, int N, int K, const void *X,
         rm_layouts(&l);
         return -1;
     }
-    cublasStatus_t s = cublasLtMatmul(g->lt, d, &one, W, l.a, X, l.b, &beta, Y, l.c, Y, l.c, &algo, g->ws,
-                                      PV_GEMM_WS, g->st);
+    cublasStatus_t s = run_lt(g, d, &l, &algo, W, X, Y, beta);
     rm_layouts(&l);
     if (s != CUBLAS_STATUS_SUCCESS) {
-        fprintf(stderr, "pure-voice: cublasLtMatmul %d (N %d K %d M %d)\n", s, N, K, M);
+        fprintf(stderr, "pure-voice: cublasLtMatmul %d (f16 %d N %d K %d M %d)\n", s, f16, N, K, M);
         return -1;
     }
     return 0;
 }
 
 /* --- benchmarking --- */
-static double time_algo(pv_gemm *g, cublasLtMatmulDesc_t d, const layouts *l, const cublasLtMatmulAlgo_t *a,
-                        const void *W, const void *X, void *Y, int reps, int rounds) {
-    const float one = 1.0f, beta = 1.0f;
-    cudaEvent_t e0, e1;
-    cudaEventCreate(&e0), cudaEventCreate(&e1);
+static double time_algo_ev(pv_gemm *g, cublasLtMatmulDesc_t d, const layouts *l, const cublasLtMatmulAlgo_t *a,
+                           const void *W, const void *X, void *Y, float beta, int reps, int rounds, cudaEvent_t e0,
+                           cudaEvent_t e1) {
     double best = 1e30;
     for (int r = 0; r < rounds; r++) {
         cudaEventRecord(e0, g->st);
-        for (int i = 0; i < reps; i++)
-            cublasLtMatmul(g->lt, d, &one, W, l->a, X, l->b, &beta, Y, l->c, Y, l->c, a, g->ws, PV_GEMM_WS, g->st);
+        for (int i = 0; i < reps; i++) {
+            if (run_lt(g, d, l, a, W, X, Y, beta) != CUBLAS_STATUS_SUCCESS) {
+                cudaGetLastError();
+                return -1.0;
+            }
+        }
         cudaEventRecord(e1, g->st);
-        cudaEventSynchronize(e1);
+        if (cudaEventSynchronize(e1) != cudaSuccess) {
+            cudaGetLastError();
+            return -1.0;
+        }
         float ms;
         cudaEventElapsedTime(&ms, e0, e1);
         if (ms * 1e3 / reps < best) best = ms * 1e3 / reps;
     }
-    cudaEventDestroy(e0), cudaEventDestroy(e1);
     return best;
 }
 
-static int valid_run(pv_gemm *g, cublasLtMatmulDesc_t d, const layouts *l, const cublasLtMatmulAlgo_t *a,
-                     const void *W, const void *X, void *Y) {
-    const float one = 1.0f, beta = 1.0f;
-    if (cublasLtMatmul(g->lt, d, &one, W, l->a, X, l->b, &beta, Y, l->c, Y, l->c, a, g->ws, PV_GEMM_WS, g->st) !=
-        CUBLAS_STATUS_SUCCESS)
-        return 0;
-    if (cudaStreamSynchronize(g->st) != cudaSuccess) {
-        cudaGetLastError();
-        return 0;
-    }
-    return 1;
-}
-
-/* Y = X W^T (beta 0) with algorithm a; copies to the host as float */
+/* Y = beta * Y0 + X W^T with algorithm a (Y0 filled with a deterministic non-zero pattern); copies result to host */
 static int run_copy(pv_gemm *g, cublasLtMatmulDesc_t d, const layouts *l, const cublasLtMatmulAlgo_t *a, const void *W,
-                    const void *X, void *Y, int f16, size_t n, float *out) {
-    const float one = 1.0f, zero = 0.0f;
-    if (cublasLtMatmul(g->lt, d, &one, W, l->a, X, l->b, &zero, Y, l->c, Y, l->c, a, g->ws, PV_GEMM_WS, g->st) !=
-            CUBLAS_STATUS_SUCCESS ||
+                    const void *X, void *Y, int f16, float beta, size_t n, float *out) {
+    /* 0x3e = 0.1858f (f32) / 1.5605 (f16): exercises beta != 0 and catches broken beta == 0 inplace reductions */
+    cudaMemsetAsync(Y, 0x3e, n * (f16 == 2 ? 2u : 4u), g->st);
+    if (run_lt(g, d, l, a, W, X, Y, beta) != CUBLAS_STATUS_SUCCESS ||
         cudaStreamSynchronize(g->st) != cudaSuccess) {
         cudaGetLastError();
         return -1;
@@ -232,8 +226,9 @@ static int run_copy(pv_gemm *g, cublasLtMatmulDesc_t d, const layouts *l, const 
 
 /* does a's result match ref (the heuristic's)? max error relative to peak <= 5e-3 */
 static int same_result(pv_gemm *g, cublasLtMatmulDesc_t d, const layouts *l, const cublasLtMatmulAlgo_t *a,
-                       const float *ref, const void *W, const void *X, void *Y, int f16, size_t n, float *tmp) {
-    if (run_copy(g, d, l, a, W, X, Y, f16, n, tmp)) return 0;
+                       const float *ref, const void *W, const void *X, void *Y, int f16, float beta, size_t n,
+                       float *tmp) {
+    if (run_copy(g, d, l, a, W, X, Y, f16, beta, n, tmp)) return 0;
     double pk = 0, me = 0;
     for (size_t i = 0; i < n; i++) {
         double r = ref[i], dd = tmp[i] - r;
@@ -245,12 +240,14 @@ static int same_result(pv_gemm *g, cublasLtMatmulDesc_t d, const layouts *l, con
     return pk > 0 && me <= 5e-3 * pk;
 }
 
-#define MAXC 4096
-double pv_gemm_tune(pv_gemm *g, int f16, const void *W, int N, int K, const void *X, int M, void *Y,
+#define MAXC 16384
+double pv_gemm_tune(pv_gemm *g, int f16, const void *W, int N, int K, const void *X, int M, void *Y, float beta,
                     double *heur_us) {
     layouts l;
     cublasLtMatmulDesc_t d = desc_for(g, f16);
     if (mk_layouts(&l, f16, N, K, K, M, N)) return -1;
+    cudaEvent_t e0, e1;
+    cudaEventCreate(&e0), cudaEventCreate(&e1);
     cudaDataType t = f16 ? CUDA_R_16F : CUDA_R_32F, yt = f16 == 2 ? CUDA_R_16F : CUDA_R_32F;
     cublasComputeType_t ct = f16 ? CUBLAS_COMPUTE_32F : CUBLAS_COMPUTE_32F_PEDANTIC;
     cublasLtMatmulAlgo_t *cand = malloc(MAXC * sizeof *cand);
@@ -260,7 +257,8 @@ double pv_gemm_tune(pv_gemm *g, int f16, const void *W, int N, int K, const void
     int nh = heuristic(g, d, &l, NULL, 64, hr);
     for (int i = 0; i < nh && nc < MAXC; i++)
         if (hr[i].state == CUBLAS_STATUS_SUCCESS) cand[nc++] = hr[i].algo;
-    *heur_us = nh > 0 && valid_run(g, d, &l, &cand[0], W, X, Y) ? time_algo(g, d, &l, &cand[0], W, X, Y, 4, 5) : 0;
+    double hu = nh > 0 ? time_algo_ev(g, d, &l, &cand[0], W, X, Y, beta, 4, 5, e0, e1) : -1.0;
+    *heur_us = hu > 0 ? hu : 0;
     int ids[256], nid = 0;
     cublasLtMatmulAlgoGetIds(g->lt, ct, CUDA_R_32F, t, t, yt, yt, 256, ids, &nid);
     static const int SK[] = {1, 2, 3, 4, 6, 8};
@@ -268,7 +266,7 @@ double pv_gemm_tune(pv_gemm *g, int f16, const void *W, int N, int K, const void
         cublasLtMatmulAlgo_t al;
         if (cublasLtMatmulAlgoInit(g->lt, ct, CUDA_R_32F, t, t, yt, yt, ids[a], &al)) continue;
         size_t sz;
-        int tiles[128], stages[64], nt, ns, sks = 0;
+        int tiles[128], stages[64], nt, ns, sks = 0, sws = 0, rsm = 0;
         cublasLtMatmulAlgoCapGetAttribute(&al, CUBLASLT_ALGO_CAP_TILE_IDS, tiles, sizeof tiles, &sz);
         nt = (int)(sz / sizeof(int));
         if (!nt) tiles[0] = CUBLASLT_MATMUL_TILE_UNDEFINED, nt = 1;
@@ -276,48 +274,68 @@ double pv_gemm_tune(pv_gemm *g, int f16, const void *W, int N, int K, const void
         ns = (int)(sz / sizeof(int));
         if (!ns) stages[0] = CUBLASLT_MATMUL_STAGES_UNDEFINED, ns = 1;
         cublasLtMatmulAlgoCapGetAttribute(&al, CUBLASLT_ALGO_CAP_SPLITK_SUPPORT, &sks, sizeof sks, &sz);
+        cublasLtMatmulAlgoCapGetAttribute(&al, CUBLASLT_ALGO_CAP_CTA_SWIZZLING_SUPPORT, &sws, sizeof sws, &sz);
+        cublasLtMatmulAlgoCapGetAttribute(&al, CUBLASLT_ALGO_CAP_REDUCTION_SCHEME_MASK, &rsm, sizeof rsm, &sz);
         for (int ti = 0; ti < nt; ti++)
             for (int si = 0; si < ns; si++)
-                for (int k = 0; k < (sks ? 6 : 1); k++)
-                    for (int sw = 0; sw < 2 && nc < MAXC; sw++) {
-                        cublasLtMatmulAlgoConfigSetAttribute(&al, CUBLASLT_ALGO_CONFIG_TILE_ID, &tiles[ti], 4);
-                        cublasLtMatmulAlgoConfigSetAttribute(&al, CUBLASLT_ALGO_CONFIG_STAGES_ID, &stages[si], 4);
-                        cublasLtMatmulAlgoConfigSetAttribute(&al, CUBLASLT_ALGO_CONFIG_SPLITK_NUM, &SK[k], 4);
-                        cublasLtMatmulAlgoConfigSetAttribute(&al, CUBLASLT_ALGO_CONFIG_CTA_SWIZZLING, &sw, 4);
-                        cublasLtMatmulHeuristicResult_t r;
-                        if (cublasLtMatmulAlgoCheck(g->lt, d, l.a, l.b, l.c, l.c, &al, &r) == CUBLAS_STATUS_SUCCESS &&
-                            r.workspaceSize <= PV_GEMM_WS)
-                            cand[nc++] = al;
+                for (int k = 0; k < (sks ? 6 : 1); k++) {
+                    int rs_list[4], nrs = 0;
+                    if (SK[k] == 1) rs_list[nrs++] = CUBLASLT_REDUCTION_SCHEME_NONE;
+                    else {
+                        /* Only allow INPLACE when output is f32 (f16 != 2); f16 output must reduce in f32 */
+                        if (f16 != 2 && (rsm & CUBLASLT_REDUCTION_SCHEME_INPLACE))
+                            rs_list[nrs++] = CUBLASLT_REDUCTION_SCHEME_INPLACE;
+                        if (rsm & CUBLASLT_REDUCTION_SCHEME_COMPUTE_TYPE)
+                            rs_list[nrs++] = CUBLASLT_REDUCTION_SCHEME_COMPUTE_TYPE;
+                        if (!nrs && f16 != 2) rs_list[nrs++] = CUBLASLT_REDUCTION_SCHEME_NONE;
                     }
+                    for (int ri = 0; ri < nrs; ri++)
+                        for (int sw = 0; sw <= (sws ? 1 : 0) && nc < MAXC; sw++) {
+                            cublasLtMatmulAlgoConfigSetAttribute(&al, CUBLASLT_ALGO_CONFIG_TILE_ID, &tiles[ti], 4);
+                            cublasLtMatmulAlgoConfigSetAttribute(&al, CUBLASLT_ALGO_CONFIG_STAGES_ID, &stages[si], 4);
+                            cublasLtMatmulAlgoConfigSetAttribute(&al, CUBLASLT_ALGO_CONFIG_SPLITK_NUM, &SK[k], 4);
+                            cublasLtMatmulAlgoConfigSetAttribute(&al, CUBLASLT_ALGO_CONFIG_REDUCTION_SCHEME,
+                                                                 &rs_list[ri], 4);
+                            cublasLtMatmulAlgoConfigSetAttribute(&al, CUBLASLT_ALGO_CONFIG_CTA_SWIZZLING, &sw, 4);
+                            cublasLtMatmulHeuristicResult_t r;
+                            if (cublasLtMatmulAlgoCheck(g->lt, d, l.a, l.b, l.c, l.c, &al, &r) ==
+                                    CUBLAS_STATUS_SUCCESS &&
+                                r.workspaceSize <= PV_GEMM_WS)
+                                cand[nc++] = al;
+                        }
+                }
     }
-    /* short 1st round for all; the 8 best again, with more repetitions */
+    /* short 1st round for all (validates and times in one sync); the 12 best again, with more repetitions */
     int nv = 0;
     for (int i = 0; i < nc; i++) {
-        if (!valid_run(g, d, &l, &cand[i], W, X, Y)) continue;
+        double t1 = time_algo_ev(g, d, &l, &cand[i], W, X, Y, beta, 2, 1, e0, e1);
+        if (t1 < 0) continue;
         cand[nv] = cand[i];
-        tm[nv++] = time_algo(g, d, &l, &cand[i], W, X, Y, 2, 2);
+        tm[nv++] = t1;
     }
-    for (int r = 0; r < 8 && r < nv; r++) {
+    for (int r = 0; r < 12 && r < nv; r++) {
         int b = r;
         for (int i = r + 1; i < nv; i++)
             if (tm[i] < tm[b]) b = i;
         cublasLtMatmulAlgo_t ta = cand[r];
         double tt = tm[r];
         cand[r] = cand[b], tm[r] = tm[b], cand[b] = ta, tm[b] = tt;
-        tm[r] = time_algo(g, d, &l, &cand[r], W, X, Y, 6, 5);
+        double t2 = time_algo_ev(g, d, &l, &cand[r], W, X, Y, beta, 8, 5, e0, e1);
+        tm[r] = t2 > 0 ? t2 : 1e30;
     }
+    cudaEventDestroy(e0), cudaEventDestroy(e1);
     /* the fastest among those that give the same result as the heuristic ("status ok" does not prove correct math) */
     size_t n = (size_t)M * N;
     float *ref = malloc(n * 4), *tmp = malloc(n * 4);
     int b = -1;
-    if (nh > 0 && !run_copy(g, d, &l, &hr[0].algo, W, X, Y, f16, n, ref)) {
-        int lim = nv < 8 ? nv : 8;
+    if (nh > 0 && !run_copy(g, d, &l, &hr[0].algo, W, X, Y, f16, beta, n, ref)) {
+        int lim = nv < 12 ? nv : 12;
         for (int pass = 0; pass < lim && b < 0; pass++) {
             int bi = -1;
             for (int r = 0; r < lim; r++)
                 if (tm[r] < 1e29 && (bi < 0 || tm[r] < tm[bi])) bi = r;
             if (bi < 0) break;
-            if (same_result(g, d, &l, &cand[bi], ref, W, X, Y, f16, n, tmp)) b = bi;
+            if (same_result(g, d, &l, &cand[bi], ref, W, X, Y, f16, beta, n, tmp)) b = bi;
             else {
                 fprintf(stderr, "pure-voice-tune: configuration discarded (different result) N %d K %d M %d\n", N, K,
                         M);

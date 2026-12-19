@@ -27,12 +27,12 @@ int pv_gemm_save(const pv_gemm *g, const char *path);
 int pv_gemm_entries(const pv_gemm *g);
 /* does the table already have (N, K, f16) in the M bucket? */
 int pv_gemm_has(const pv_gemm *g, int f16, int N, int K, int M);
-/* f16: 0 = all f32 (no TF32), 1 = W and X f16 with Y f32, 2 = W, X and Y f16 (accumulation always f32) */
+/* f16: 0 = all f32 (no TF32), 1 = W/X f16 with Y f32, 2 = W/X/Y f16 (accumulation always f32) */
 int pv_gemm_run(pv_gemm *g, int f16, const void *W, int N, int K, const void *X, int ldx, int M, void *Y, int ldy,
                 float beta);
-/* benchmarks the configurations for (N, K, f16) with M rows and stores the best in the M bucket; returns the time (us)
-   of the best one and the heuristic's in *heur_us. X, W and Y: buffers of the right size (any content). */
-double pv_gemm_tune(pv_gemm *g, int f16, const void *W, int N, int K, const void *X, int M, void *Y,
+/* benchmarks the configurations for (N, K, f16, beta) with M rows and stores the best in the M bucket; returns the
+   time (us) of the best one and the heuristic's in *heur_us. X, W and Y: buffers of the right size (any content). */
+double pv_gemm_tune(pv_gemm *g, int f16, const void *W, int N, int K, const void *X, int M, void *Y, float beta,
                     double *heur_us);
 
 #ifdef __cplusplus

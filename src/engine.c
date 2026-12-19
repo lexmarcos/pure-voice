@@ -58,8 +58,8 @@ struct pv_engine {
     pv_text *text;
     /* step arena */
     int capM, capT, capR;
-    float *h, *logits, *stat, *score;
-    void *qkv, *gu, *xn, *Q, *K, *V, *att, *act, *xf;
+    float *h, *logits, *stat, *score, *rope;
+    void *qkv, *gu, *xn, *Q, *K, *att, *act, *xf;
     int *tok, *pred, *codes, *sched, *step;
     /* decoder arena */
     int capDT;
@@ -239,9 +239,9 @@ fail:
 }
 
 static void free_arena(pv_engine *e) {
-    void **p[] = {(void **)&e->h,   &e->qkv,           &e->gu,   (void **)&e->logits, (void **)&e->stat,
-                  (void **)&e->score, &e->xn,          &e->Q,             &e->K,               &e->V,
-                  &e->att,          &e->act,           &e->xf,            (void **)&e->tok,    (void **)&e->pred,
+    void **p[] = {(void **)&e->h,    &e->qkv,           &e->gu,   (void **)&e->logits, (void **)&e->stat,
+                  (void **)&e->score, (void **)&e->rope, &e->xn,   &e->Q,               &e->K,
+                  &e->att,           &e->act,           &e->xf,   (void **)&e->tok,    (void **)&e->pred,
                   (void **)&e->codes, (void **)&e->sched, (void **)&e->step};
     for (size_t i = 0; i < sizeof p / sizeof *p; i++) {
         if (*p[i]) cudaFree(*p[i]);
@@ -345,15 +345,15 @@ static int ensure_arena(pv_engine *e, int M, int T, int R, char *err, size_t err
     size_t es = e->es;
 #define AL(p, n) CK(cudaMalloc((void **)&(p), (n)))
     AL(e->h, (size_t)M * 1024 * 4);
-    AL(e->qkv, (size_t)M * 4096 * 4);
-    AL(e->gu, (size_t)M * 6144 * 4);
+    AL(e->qkv, (size_t)M * 4096 * es);
+    if (!e->f16) AL(e->gu, (size_t)M * 6144 * es);
     AL(e->logits, (size_t)2 * T * 8200 * 4);
     AL(e->stat, (size_t)M * 1024 * 4);
     AL(e->score, (size_t)8 * T * 4);
+    AL(e->rope, (size_t)M * 128 * 4);
     AL(e->xn, (size_t)M * 1024 * es);
     AL(e->Q, (size_t)M * 2048 * es);
     AL(e->K, (size_t)M * 1024 * es);
-    AL(e->V, (size_t)M * 1024 * es);
     AL(e->att, (size_t)M * 2048 * es);
     AL(e->act, (size_t)M * 3072 * es);
     AL(e->xf, (size_t)2 * T * 1024 * es);
@@ -374,13 +374,17 @@ static void step_kernels(pv_engine *e, int Sc, int T, int M, int ns, const pv_pa
     for (int l = 0; l < NL; l++) {
         const layer *L = &e->L[l];
         k_rmsnorm(e->h, L->in, M, e->xn, f16, s);
-        gemm_h(e, L->qkv, 4096, 1024, e->xn, 1024, M, e->qkv, 4096);
-        k_qkv(e->qkv, M, Sc, L->qn, L->kn, e->inv, e->Q, e->K, e->V, f16, s);
-        k_attn(e->Q, e->K, e->V, M, Sc, e->att, f16, s);
+        if (f16) k_gemm_h_f16(L->qkv, 4096, 1024, e->xn, M, e->qkv, s);
+        else gemm_h(e, L->qkv, 4096, 1024, e->xn, 1024, M, e->qkv, 4096);
+        k_qkv(e->qkv, M, Sc, L->qn, L->kn, e->rope, e->Q, e->K, f16, s);
+        k_attn(e->Q, e->K, e->qkv, M, Sc, e->att, f16, s);
         gemm(e, L->o, 1024, 2048, e->att, 2048, M, e->h, 1024, 1.f);
         k_rmsnorm(e->h, L->post, M, e->xn, f16, s);
-        gemm_h(e, L->gu, 6144, 1024, e->xn, 1024, M, e->gu, 6144);
-        k_swiglu(e->gu, M, e->act, f16, s);
+        if (f16) k_gemm_gu_swiglu_f16(L->gu, 3072, 1024, e->xn, M, e->act, s);
+        else {
+            gemm_h(e, L->gu, 6144, 1024, e->xn, 1024, M, e->gu, 6144);
+            k_swiglu(e->gu, M, e->act, f16, s);
+        }
         gemm(e, L->down, 1024, 3072, e->act, 3072, M, e->h, 1024, 1.f);
     }
     int cfg = M > Sc, nr = cfg ? 2 * T : T;
@@ -455,6 +459,7 @@ static int prepare(pv_engine *e, const int32_t *ids, int n_txt, const int32_t *c
     CK(cudaMemcpyAsync(e->tok, mk, (size_t)T * 8 * 4, cudaMemcpyHostToDevice, s));
     CK(cudaMemcpyAsync(e->sched, k, (size_t)p->num_step * 4, cudaMemcpyHostToDevice, s));
     CK(cudaMemsetAsync(e->step, 0, 4, s));
+    k_rope_init(e->inv, Sc, e->rope, s);
     CK(cudaStreamSynchronize(s));
     free(mk);
     cudaFreeHost(hs);
@@ -585,11 +590,16 @@ long pv_decode(pv_engine *e, const int32_t *tokens, int T, float **out, char *er
         static const int DIL[3] = {1, 3, 9};
         for (int r = 0; r < 3; r++) {
             const resunit *u = &e->RU[b][r];
-            a = dac_act(e, x, rows, C, u->a1);
-            k_bias_rows(y, rows, C, u->b1, s);
-            dac_conv7(e, a, rows, C, C, DIL[r], u->w1, y);
-            k_snake_bias(y, x, rows, C, u->a2, u->b2, a, 0, s);
-            gemm_t(e, 0, u->w2, C, C, a, C, rows, x, C, 1.f);
+            if (k_dac_resunit(x, y, rows, C, DIL[r], u->a1, u->w1, u->b1, u->a2, u->w2, u->b2, s)) {
+                float *t2 = x;
+                x = y, y = t2;
+            } else {
+                a = dac_act(e, x, rows, C, u->a1);
+                k_bias_rows(y, rows, C, u->b1, s);
+                dac_conv7(e, a, rows, C, C, DIL[r], u->w1, y);
+                k_snake_bias(y, x, rows, C, u->a2, u->b2, a, 0, s);
+                gemm_t(e, 0, u->w2, C, C, a, C, rows, x, C, 1.f);
+            }
         }
     }
     k_dac_out(x, rows, e->dac_a, e->c2w, e->c2b, e->audio, s);

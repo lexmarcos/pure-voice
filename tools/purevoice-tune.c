@@ -52,18 +52,21 @@ int main(int argc, char **argv) {
     cudaMemcpy(X, h, (size_t)maxm * 3072 * 2, cudaMemcpyHostToDevice);
     cudaMemset(Y, 0, (size_t)maxm * 8200 * 4);
     free(h);
-    /* qkv and gu output f16 (mode 2): the following kernels (QK-norm/RoPE, SwiGLU) read half the bytes */
-    static const struct { int N, K, mode; const char *nm; } S[] = {{4096, 1024, 2, "qkv"},
-                                                                 {1024, 2048, 1, "o"},
-                                                                 {6144, 1024, 2, "gu"},
-                                                                 {1024, 3072, 1, "down"},
-                                                                 {8200, 1024, 1, "heads"}};
+    /* qkv and gu write f16 directly (mode 2, beta 0); o and down accumulate into f32 residual (mode 1, beta 1);
+       heads outputs f32 (mode 1, beta 0). */
+    static const struct { int N, K, mode; float beta; const char *nm; } S[] = {
+        {4096, 1024, 2, 0.f, "qkv"},
+        {1024, 2048, 1, 1.f, "o"},
+        {6144, 1024, 2, 0.f, "gu"},
+        {1024, 3072, 1, 1.f, "down"},
+        {8200, 1024, 1, 0.f, "heads"},
+    };
     double tot_h = 0, tot_b = 0;
     for (int m = PV_GEMM_MSTEP; m <= maxm; m += PV_GEMM_MSTEP) {
         printf("M=%4d:", m);
         for (int i = 0; i < 5; i++) {
             if (pv_gemm_has(g, S[i].mode, S[i].N, S[i].K, m)) continue; /* already measured (resumed table) */
-            double hu, bu = pv_gemm_tune(g, S[i].mode, W, S[i].N, S[i].K, X, m, Y, &hu);
+            double hu, bu = pv_gemm_tune(g, S[i].mode, W, S[i].N, S[i].K, X, m, Y, S[i].beta, &hu);
             printf("  %s %.0f->%.0f us", S[i].nm, hu, bu);
             if (bu > 0 && hu > 0) tot_h += hu, tot_b += bu;
         }
