@@ -1,0 +1,22 @@
+[project]
+name = "purevoice-bench"
+version = "0.1.0"
+# Mesmas versões do estudio (.venv-omnivoice): a referência tem que ser o OmniVoice que o estudio roda.
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "omnivoice==0.2.1",
+    "torch==2.8.0",
+    "torchaudio==2.8.0",
+    "transformers==5.22.1",
+    "soundfile",
+    "numpy",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchaudio = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
