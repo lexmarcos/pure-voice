@@ -1,0 +1,162 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="465" viewBox="0 0 960 465" role="img" aria-label="24 kHz DAC audio decoder 960x upsampling cascade in exact FP32">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+      .title { font-size: 16px; font-weight: 700; fill: #1E293B; }
+      .subtitle { font-size: 12px; fill: #64748B; }
+      .card-title { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .small { font-size: 11px; fill: #334155; }
+      .tiny { font-size: 9.5px; fill: #64748B; }
+      .badge { font-size: 10.5px; font-weight: 700; }
+      .st-rate { font-size: 11.5px; font-weight: 700; }
+      .st-ch { font-size: 10.5px; }
+    </style>
+    <marker id="arr5" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#64748B"/>
+    </marker>
+    <linearGradient id="bg5" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FCFBF8"/>
+      <stop offset="100%" stop-color="#F6F2EA"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="463" rx="14" fill="url(#bg5)" stroke="#E2DCD0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="34" class="sans title">The 24 kHz DAC Cascade: 960× Upsampling in Exact FP32</text>
+  <text x="28" y="53" class="sans subtitle">Time-major activations turn convolutions into dense GEMMs (wide channels) or fused SMEM kernels (narrow channels): 45.1 → 27.3 ms</text>
+
+  <!-- TOP CASCADE: RVQ + 5 Upsampling Stages + Final Conv -->
+  <g transform="translate(26, 74)">
+    <rect width="908" height="216" rx="12" fill="#FFFFFF" stroke="#E2DCD0" stroke-width="1.3"/>
+    <text x="18" y="23" class="mono badge" fill="#475569">RATE ×8 · ×5 · ×4 · ×2 · ×3 = ×960  (25 Hz TOKENS → 24,000 Hz WAVEFORM)</text>
+
+    <!-- Bracket for cuBLAS regime -->
+    <path d="M 134 56 L 134 50 L 500 50 L 500 56" fill="none" stroke="#3B5BDB" stroke-width="1.5"/>
+    <text x="317" y="45" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#3B5BDB">COMPUTE-BOUND · cuBLAS TIME-MAJOR GEMMs</text>
+
+    <!-- Bracket for Custom Fused regime -->
+    <path d="M 518 56 L 518 50 L 890 50 L 890 56" fill="none" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="704" y="45" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#0F766E">BANDWIDTH-BOUND · FUSED SMEM KERNELS</text>
+
+    <!-- Node 0: RVQ + Conv1 -->
+    <g transform="translate(18, 66)">
+      <rect width="98" height="128" rx="8" fill="#FEF7E6" stroke="#F59E0B"/>
+      <text x="49" y="20" text-anchor="middle" class="mono badge" fill="#B45309">RVQ + c1</text>
+      <text x="49" y="38" text-anchor="middle" class="mono st-rate" fill="#0F172A">25 Hz</text>
+      <text x="49" y="55" text-anchor="middle" class="mono st-ch" fill="#475569">8 codes</text>
+      <text x="49" y="70" text-anchor="middle" class="mono st-ch" fill="#475569">↓ pre-folded</text>
+      <text x="49" y="85" text-anchor="middle" class="mono st-ch" fill="#475569">256 → 1024</text>
+      <rect x="10" y="98" width="78" height="20" rx="4" fill="#FFFFFF" stroke="#FDE68A"/>
+      <text x="49" y="112" text-anchor="middle" class="mono tiny">T rows</text>
+    </g>
+
+    <line x1="116" y1="130" x2="132" y2="130" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr5)"/>
+
+    <!-- Stage B0: x8, C=512 -->
+    <g transform="translate(134, 66)">
+      <rect width="110" height="128" rx="8" fill="#EEF2FF" stroke="#818CF8"/>
+      <text x="55" y="20" text-anchor="middle" class="mono badge" fill="#3B5BDB">BLOCK 0 (×8)</text>
+      <text x="55" y="38" text-anchor="middle" class="mono st-rate" fill="#0F172A">200 Hz</text>
+      <text x="55" y="56" text-anchor="middle" class="mono st-ch" fill="#334155">C = 512</text>
+      <text x="55" y="74" text-anchor="middle" class="sans tiny">ConvT + 3 ResUnits</text>
+      <text x="55" y="88" text-anchor="middle" class="mono tiny">d = 1, 3, 9</text>
+      <rect x="12" y="98" width="86" height="20" rx="4" fill="#FFFFFF" stroke="#C7D2FE"/>
+      <text x="55" y="112" text-anchor="middle" class="mono tiny">8·T rows</text>
+    </g>
+
+    <line x1="244" y1="130" x2="260" y2="130" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr5)"/>
+
+    <!-- Stage B1: x5, C=256 -->
+    <g transform="translate(262, 66)">
+      <rect width="110" height="128" rx="8" fill="#EEF2FF" stroke="#818CF8"/>
+      <text x="55" y="20" text-anchor="middle" class="mono badge" fill="#3B5BDB">BLOCK 1 (×5)</text>
+      <text x="55" y="38" text-anchor="middle" class="mono st-rate" fill="#0F172A">1 kHz</text>
+      <text x="55" y="56" text-anchor="middle" class="mono st-ch" fill="#334155">C = 256</text>
+      <text x="55" y="74" text-anchor="middle" class="sans tiny">ConvT + 3 ResUnits</text>
+      <text x="55" y="88" text-anchor="middle" class="mono tiny">d = 1, 3, 9</text>
+      <rect x="12" y="98" width="86" height="20" rx="4" fill="#FFFFFF" stroke="#C7D2FE"/>
+      <text x="55" y="112" text-anchor="middle" class="mono tiny">40·T rows</text>
+    </g>
+
+    <line x1="372" y1="130" x2="388" y2="130" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr5)"/>
+
+    <!-- Stage B2: x4, C=128 -->
+    <g transform="translate(390, 66)">
+      <rect width="110" height="128" rx="8" fill="#EEF2FF" stroke="#818CF8"/>
+      <text x="55" y="20" text-anchor="middle" class="mono badge" fill="#3B5BDB">BLOCK 2 (×4)</text>
+      <text x="55" y="38" text-anchor="middle" class="mono st-rate" fill="#0F172A">4 kHz</text>
+      <text x="55" y="56" text-anchor="middle" class="mono st-ch" fill="#334155">C = 128</text>
+      <text x="55" y="74" text-anchor="middle" class="sans tiny">ConvT + 3 ResUnits</text>
+      <text x="55" y="88" text-anchor="middle" class="mono tiny">d = 1, 3, 9</text>
+      <rect x="12" y="98" width="86" height="20" rx="4" fill="#FFFFFF" stroke="#C7D2FE"/>
+      <text x="55" y="112" text-anchor="middle" class="mono tiny">160·T rows</text>
+    </g>
+
+    <line x1="500" y1="130" x2="516" y2="130" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr5)"/>
+
+    <!-- Stage B3: x2, C=64 -->
+    <g transform="translate(518, 66)">
+      <rect width="112" height="128" rx="8" fill="#ECFAF8" stroke="#0F766E" stroke-width="1.5"/>
+      <text x="56" y="20" text-anchor="middle" class="mono badge" fill="#0F766E">BLOCK 3 (×2)</text>
+      <text x="56" y="38" text-anchor="middle" class="mono st-rate" fill="#0F172A">8 kHz</text>
+      <text x="56" y="56" text-anchor="middle" class="mono st-ch" font-weight="700" fill="#0F766E">C = 64</text>
+      <text x="56" y="74" text-anchor="middle" class="mono tiny" fill="#0F766E">dac_resunit_k</text>
+      <text x="56" y="88" text-anchor="middle" class="mono tiny">BT=64, 8×4 reg</text>
+      <rect x="12" y="98" width="88" height="20" rx="4" fill="#FFFFFF" stroke="#99F6E4"/>
+      <text x="56" y="112" text-anchor="middle" class="mono tiny">320·T rows</text>
+    </g>
+
+    <line x1="630" y1="130" x2="646" y2="130" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr5)"/>
+
+    <!-- Stage B4: x3, C=32 -->
+    <g transform="translate(648, 66)">
+      <rect width="112" height="128" rx="8" fill="#ECFAF8" stroke="#0F766E" stroke-width="1.5"/>
+      <text x="56" y="20" text-anchor="middle" class="mono badge" fill="#0F766E">BLOCK 4 (×3)</text>
+      <text x="56" y="38" text-anchor="middle" class="mono st-rate" fill="#0F172A">24 kHz</text>
+      <text x="56" y="56" text-anchor="middle" class="mono st-ch" font-weight="700" fill="#0F766E">C = 32</text>
+      <text x="56" y="74" text-anchor="middle" class="mono tiny" fill="#0F766E">dac_resunit_k</text>
+      <text x="56" y="88" text-anchor="middle" class="mono tiny">BT=128, 8×4 reg</text>
+      <rect x="12" y="98" width="88" height="20" rx="4" fill="#FFFFFF" stroke="#99F6E4"/>
+      <text x="56" y="112" text-anchor="middle" class="mono tiny">960·T rows</text>
+    </g>
+
+    <line x1="760" y1="130" x2="776" y2="130" stroke="#64748B" stroke-width="1.5" marker-end="url(#arr5)"/>
+
+    <!-- Final Out: dac_out_k -->
+    <g transform="translate(778, 66)">
+      <rect width="112" height="128" rx="8" fill="#FFF1EC" stroke="#EA580C" stroke-width="1.5"/>
+      <text x="56" y="20" text-anchor="middle" class="mono badge" fill="#C2410C">dac_out_k</text>
+      <text x="56" y="38" text-anchor="middle" class="mono st-rate" fill="#0F172A">24 kHz</text>
+      <text x="56" y="55" text-anchor="middle" class="mono st-ch" fill="#9A3412">32 → 1 ch</text>
+      <!-- Playful audio waveform -->
+      <path d="M 14 78 C 19 64, 24 92, 29 78 C 34 62, 39 94, 44 78 C 49 66, 54 90, 59 78 C 64 60, 69 96, 74 78 C 79 68, 84 88, 89 78 C 93 72, 96 82, 99 78" fill="none" stroke="#D95D39" stroke-width="2.2" stroke-linecap="round"/>
+      <rect x="10" y="98" width="92" height="20" rx="4" fill="#FFFFFF" stroke="#FECACA"/>
+      <text x="56" y="112" text-anchor="middle" class="mono tiny" fill="#C2410C">4.32→0.30 ms</text>
+    </g>
+  </g>
+
+  <!-- BOTTOM TWO CARDS: How the two regimes work -->
+  <g transform="translate(26, 306)">
+    <!-- Left Card: Time-Major Shifted GEMMs -->
+    <rect width="444" height="136" rx="10" fill="#FFFFFF" stroke="#E2DCD0" stroke-width="1.2"/>
+    <text x="16" y="24" class="sans card-title">Time-Major Convolutions (No im2col Copy)</text>
+    <text x="16" y="44" class="sans small">Activations live as <tspan class="mono">[rows][C]</tspan> with a <tspan class="mono">DAC_P = 27</tspan> zero halo on both ends.</text>
+    <text x="16" y="62" class="sans small">• A dilated <tspan class="mono">k=7</tspan> conv becomes <tspan font-weight="700">7 cuBLAS GEMMs</tspan> at row offset <tspan class="mono">(j−3)·d</tspan>.</text>
+    <text x="16" y="80" class="sans small">• Each <tspan class="mono">ConvTranspose</tspan> of stride <tspan class="mono">st</tspan> becomes <tspan font-weight="700">2 GEMMs per output phase</tspan>.</text>
+    <text x="16" y="98" class="sans small">• Always <tspan font-weight="700">exact FP32</tspan> (even in the f16 model): f16 drifted to <tspan class="mono">~3e-3</tspan> peak,</text>
+    <text x="16" y="115" class="sans small">  while FP32 holds <tspan class="mono">≤ 1.7e-5</tspan> error for just 27.3 ms on 20.8 s of audio.</text>
+
+    <!-- Right Card: Fused dac_resunit_k -->
+    <g transform="translate(464, 0)">
+      <rect width="444" height="136" rx="10" fill="#FFFFFF" stroke="#99F6E4" stroke-width="1.4"/>
+      <text x="16" y="24" class="sans card-title">Fused Residual Unit for C = 64 &amp; C = 32 (dac_resunit_k)</text>
+      <text x="16" y="44" class="sans small">At 8–24 kHz, tensors reach 500k rows × 32 ch — 8 GEMMs thrash DRAM.</text>
+      <text x="16" y="62" class="sans small">• Fuses <tspan class="mono">Snake1 → k7(d) → Snake2 → k1 + x</tspan> in SMEM (1 read, 1 write).</text>
+      <text x="16" y="80" class="sans small">• <tspan font-weight="700">2D 8×4 blocking:</tspan> 32 FMAs per <tspan class="mono">float4</tspan> weight + 8 scalar inputs.</text>
+      <text x="16" y="98" class="sans small">• Padded SMEM (<tspan class="mono">XSTR=C+1</tspan>, <tspan class="mono">WSTR=C+4</tspan>) gives bank-free <tspan class="mono">LDS.128</tspan>.</text>
+      <text x="16" y="115" class="sans small">• Ping-pong <tspan class="mono">x ↔ y</tspan> swap avoids copies; <tspan font-weight="700" fill="#0F766E">-39.5% decoder time</tspan>.</text>
+    </g>
+  </g>
+</svg>

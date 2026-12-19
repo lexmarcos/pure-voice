@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="455" viewBox="0 0 960 455" role="img" aria-label="Custom FlashAttention attn_f16_k architecture with GQA 2:1, 3-tile ping-pong cp.async, and mixed-precision P times V">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+      .title { font-size: 16px; font-weight: 700; fill: #1E293B; }
+      .subtitle { font-size: 12px; fill: #64748B; }
+      .card-title { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .small { font-size: 11px; fill: #334155; }
+      .tiny { font-size: 9.8px; fill: #64748B; }
+      .badge { font-size: 10.5px; font-weight: 700; }
+    </style>
+    <marker id="arr4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arr4t" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0F766E"/>
+    </marker>
+    <linearGradient id="bg4" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FCFBF8"/>
+      <stop offset="100%" stop-color="#F6F2EA"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="453" rx="14" fill="url(#bg4)" stroke="#E2DCD0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="34" class="sans title">Custom FlashAttention (attn_f16_k): GQA 2:1 &amp; 3-Tile Ping-Pong</text>
+  <text x="28" y="53" class="sans subtitle">128 threads · 48 KB SMEM · 2 blocks/SM · 0 register spills · 53.5 TFLOPS on case2 (up from 34.4 TFLOPS)</text>
+
+  <!-- LEFT PANEL: GQA 2:1 + 3-Tile SMEM Ping-Pong -->
+  <g transform="translate(26, 72)">
+    <rect width="516" height="286" rx="12" fill="#FFFFFF" stroke="#E2DCD0" stroke-width="1.3"/>
+    <text x="18" y="25" class="sans card-title">Inside One Threadblock (kvh ∈ 0..7 · 4 Warps = 128 Threads)</text>
+
+    <!-- GQA 2:1 Q Registers Box -->
+    <g transform="translate(18, 40)">
+      <rect width="480" height="68" rx="8" fill="#EEF2FF" stroke="#818CF8"/>
+      <text x="14" y="19" class="mono badge" fill="#3B5BDB">GQA 2:1 · ONE KV STREAM FEEDS TWO QUERY HEADS (HALVES KV BANDWIDTH)</text>
+
+      <!-- Head 2*kvh -->
+      <rect x="14" y="27" width="218" height="32" rx="5" fill="#FFFFFF" stroke="#6366F1"/>
+      <text x="123" y="41" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#3730A3">Head 2·kvh · 32 Q rows</text>
+      <text x="123" y="54" text-anchor="middle" class="sans tiny">Warps 0 &amp; 1 · loaded once into qa[8][4]</text>
+
+      <!-- Head 2*kvh+1 -->
+      <rect x="248" y="27" width="218" height="32" rx="5" fill="#FFFFFF" stroke="#6366F1"/>
+      <text x="357" y="41" text-anchor="middle" class="mono" font-size="10.5" font-weight="700" fill="#3730A3">Head 2·kvh+1 · 32 Q rows</text>
+      <text x="357" y="54" text-anchor="middle" class="sans tiny">Warps 2 &amp; 3 · shares every K &amp; V tile</text>
+    </g>
+
+    <!-- 3 SMEM Buffers Ring -->
+    <g transform="translate(18, 122)">
+      <text x="0" y="11" class="mono badge" fill="#B45309">48 KB SHARED MEMORY = 3 × [64×128] f16 XOR-SWIZZLED TILES (16 KB EACH)</text>
+
+      <!-- buf0: Q then V -->
+      <rect x="0" y="20" width="150" height="84" rx="8" fill="#FFF1EC" stroke="#EA580C" stroke-width="1.5"/>
+      <text x="75" y="38" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#C2410C">buf0 (16 KB)</text>
+      <text x="75" y="55" text-anchor="middle" class="sans small">1. Loads Q → regs</text>
+      <text x="75" y="71" text-anchor="middle" class="sans small" font-weight="700" fill="#9A3412">2. Reused for V[kt]</text>
+      <text x="75" y="92" text-anchor="middle" class="mono tiny">from qkv[:, 3072:]</text>
+
+      <!-- buf1: K even -->
+      <rect x="165" y="20" width="150" height="84" rx="8" fill="#ECFAF8" stroke="#0F766E" stroke-width="1.5"/>
+      <text x="240" y="38" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#0F766E">buf1 (16 KB)</text>
+      <text x="240" y="55" text-anchor="middle" class="sans small">K[kt] (even tiles)</text>
+      <text x="240" y="71" text-anchor="middle" class="sans small">active in Q@Kᵀ</text>
+      <text x="240" y="92" text-anchor="middle" class="mono tiny">ldmatrix · 0 conflicts</text>
+
+      <!-- buf2: K odd -->
+      <rect x="330" y="20" width="150" height="84" rx="8" fill="#FEF7E6" stroke="#D97706" stroke-width="1.5"/>
+      <text x="405" y="38" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#B45309">buf2 (16 KB)</text>
+      <text x="405" y="55" text-anchor="middle" class="sans small">K[kt+1] (odd tiles)</text>
+      <text x="405" y="71" text-anchor="middle" class="sans small">prefetched via</text>
+      <text x="405" y="92" text-anchor="middle" class="mono tiny">cp.async.cg in flight</text>
+
+      <!-- Ping-pong curved arrow between buf1 and buf2 -->
+      <path d="M 278 106 Q 322 124 366 106" fill="none" stroke="#0F766E" stroke-width="1.6" marker-end="url(#arr4t)" marker-start="url(#arr4t)"/>
+      <text x="322" y="132" text-anchor="middle" class="mono tiny" fill="#0F766E">ping-pong K[kt] ↔ K[kt+1]</text>
+      <text x="0" y="132" class="sans small" fill="#475569"><tspan font-weight="700" fill="#C2410C">Zero-copy V:</tspan> no separate V buffer or copy!</text>
+    </g>
+  </g>
+
+  <!-- RIGHT PANEL: Per-Tile Mixed-Precision Math -->
+  <g transform="translate(558, 72)">
+    <rect width="376" height="286" rx="12" fill="#FFFFFF" stroke="#E2DCD0" stroke-width="1.3"/>
+    <text x="18" y="25" class="sans card-title">Per 64-Key Tile Loop (kt = 0 .. nkt-1)</text>
+
+    <!-- Step A: Q@K^T -->
+    <g transform="translate(18, 40)">
+      <rect width="340" height="52" rx="8" fill="#EEF2FF" stroke="#818CF8"/>
+      <text x="12" y="20" class="mono badge" fill="#3B5BDB">A · Q @ Kᵀ  (mma16816 · FP32 acc)</text>
+      <text x="12" y="38" class="sans small">Overlaps <tspan class="mono">cp.async</tspan> of <tspan class="mono">V[kt]</tspan> into <tspan class="mono">buf0</tspan></text>
+    </g>
+
+    <line x1="188" y1="92" x2="188" y2="108" stroke="#475569" stroke-width="1.6" marker-end="url(#arr4)"/>
+
+    <!-- Step B: Online Softmax -->
+    <g transform="translate(18, 108)">
+      <rect width="340" height="60" rx="8" fill="#FEF7E6" stroke="#F59E0B"/>
+      <text x="12" y="19" class="mono badge" fill="#B45309">B · ONLINE BASE-2 SOFTMAX (FP32)</text>
+      <text x="12" y="36" class="sans small">Scale by <tspan class="mono">log₂(e)/√128</tspan>, update <tspan class="mono">m, l</tspan> via <tspan class="mono">exp2f</tspan></text>
+      <text x="12" y="51" class="sans tiny">pack <tspan class="mono">P</tspan> to f16 regs <tspan class="mono">pa[4][4]</tspan> + prefetch <tspan class="mono">K[kt+1]</tspan></text>
+    </g>
+
+    <line x1="188" y1="168" x2="188" y2="184" stroke="#475569" stroke-width="1.6" marker-end="url(#arr4)"/>
+
+    <!-- Step C: P@V fast + FP32 fold -->
+    <g transform="translate(18, 186)">
+      <rect width="340" height="84" rx="8" fill="#ECFAF8" stroke="#0F766E" stroke-width="1.5"/>
+      <text x="12" y="20" class="mono badge" fill="#0F766E">C · P @ V  (2× FP16 TC → FP32 FOLD)</text>
+      <text x="12" y="38" class="sans small">• Tile sum <tspan class="mono">oh</tspan> via <tspan class="mono">mma16816_f16</tspan> (2× speed!)</text>
+      <text x="12" y="55" class="sans small">• Fold into running <tspan class="mono">FP32 o</tspan>: <tspan class="mono">fmaf(o, α, oh)</tspan></text>
+      <text x="12" y="72" class="sans small">• Safe: <tspan class="mono">P ∈ [0,1]</tspan> over 64 keys never swamps</text>
+    </g>
+  </g>
+
+  <!-- BOTTOM STRIP: LPT Grid Scheduling -->
+  <g transform="translate(26, 372)">
+    <rect width="908" height="64" rx="10" fill="#FFFFFF" stroke="#E2DCD0" stroke-width="1.2"/>
+    <text x="18" y="24" class="mono badge" fill="#3B5BDB">LPT WAVE SCHEDULING · GRID dim3(8, tiles_c + tiles_u)</text>
+    <text x="18" y="45" class="sans small">All long conditional tiles (<tspan class="mono">L = Sc</tspan>) launch first across the 68 SMs; short unconditional tiles (<tspan class="mono">L = T</tspan>) backfill the final wave so no SM stalls.</text>
+
+    <!-- Mini wave visual on right -->
+    <g transform="translate(714, 13)">
+      <rect x="0" y="0" width="114" height="16" rx="3" fill="#3B5BDB"/>
+      <text x="57" y="11.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#FFFFFF">Cond tiles (Sc)</text>
+      <rect x="118" y="0" width="58" height="16" rx="3" fill="#D95D39"/>
+      <text x="147" y="11.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="700" fill="#FFFFFF">Uncond</text>
+
+      <rect x="0" y="21" width="114" height="16" rx="3" fill="#6366F1"/>
+      <rect x="118" y="21" width="58" height="16" rx="3" fill="#EA580C"/>
+      <text x="57" y="32.5" text-anchor="middle" class="mono" font-size="9.5" fill="#FFFFFF">longest first</text>
+      <text x="147" y="32.5" text-anchor="middle" class="mono" font-size="9.5" fill="#FFFFFF">backfill</text>
+    </g>
+  </g>
+</svg>

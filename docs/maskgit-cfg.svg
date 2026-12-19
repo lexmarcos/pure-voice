@@ -1,0 +1,220 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="465" viewBox="0 0 960 465" role="img" aria-label="MaskGIT iterative unmasking and zero-padding CFG sequence layout">
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+      .title { font-size: 16px; font-weight: 700; fill: #1E293B; }
+      .subtitle { font-size: 12px; fill: #64748B; }
+      .card-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .small { font-size: 11px; fill: #475569; }
+      .tiny { font-size: 9.5px; fill: #64748B; }
+      .badge { font-size: 10.5px; font-weight: 700; }
+    </style>
+    <marker id="arr2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arrTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0F766E"/>
+    </marker>
+    <linearGradient id="bg2" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FCFBF8"/>
+      <stop offset="100%" stop-color="#F6F2EA"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="958" height="463" rx="14" fill="url(#bg2)" stroke="#E2DCD0" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="28" y="34" class="sans title">MaskGIT Decoding &amp; Zero-Padding CFG Packing</text>
+  <text x="28" y="53" class="sans subtitle">8 audio codebooks × T frames are unmasked over 32 GPU-only graph replays — with zero wasted padding rows</text>
+
+  <!-- LEFT PANEL: MaskGIT Grid Evolution -->
+  <g transform="translate(26, 74)">
+    <rect width="424" height="366" rx="12" fill="#FFFFFF" stroke="#E2DCD0" stroke-width="1.3"/>
+    <text x="18" y="26" class="sans card-title">1. Progressive Unmasking (8 Codebooks × T Frames)</text>
+    <text x="18" y="43" class="sans small">Coarse codebooks reveal first (layer_penalty = 5.0); Gumbel noise breaks ties.</text>
+
+    <!-- Step 0 Grid -->
+    <g transform="translate(18, 60)">
+      <text x="56" y="11" text-anchor="middle" class="mono badge" fill="#64748B">STEP 0 · MASKED</text>
+      <g transform="translate(0, 18)">
+        <!-- 8 rows (codebooks c0..c7) x 14 cols -->
+        <rect x="0" y="0" width="112" height="58" rx="4" fill="#F1F5F9" stroke="#CBD5E1"/>
+        <!-- Grid lines / tiles -->
+        <g fill="#CBD5E1">
+          <rect x="4" y="4" width="11" height="5" rx="1"/><rect x="17" y="4" width="11" height="5" rx="1"/><rect x="30" y="4" width="11" height="5" rx="1"/><rect x="43" y="4" width="11" height="5" rx="1"/><rect x="56" y="4" width="11" height="5" rx="1"/><rect x="69" y="4" width="11" height="5" rx="1"/><rect x="82" y="4" width="11" height="5" rx="1"/><rect x="95" y="4" width="11" height="5" rx="1"/>
+          <rect x="4" y="11" width="11" height="5" rx="1"/><rect x="17" y="11" width="11" height="5" rx="1"/><rect x="30" y="11" width="11" height="5" rx="1"/><rect x="43" y="11" width="11" height="5" rx="1"/><rect x="56" y="11" width="11" height="5" rx="1"/><rect x="69" y="11" width="11" height="5" rx="1"/><rect x="82" y="11" width="11" height="5" rx="1"/><rect x="95" y="11" width="11" height="5" rx="1"/>
+          <rect x="4" y="18" width="11" height="5" rx="1"/><rect x="17" y="18" width="11" height="5" rx="1"/><rect x="30" y="18" width="11" height="5" rx="1"/><rect x="43" y="18" width="11" height="5" rx="1"/><rect x="56" y="18" width="11" height="5" rx="1"/><rect x="69" y="18" width="11" height="5" rx="1"/><rect x="82" y="18" width="11" height="5" rx="1"/><rect x="95" y="18" width="11" height="5" rx="1"/>
+          <rect x="4" y="25" width="11" height="5" rx="1"/><rect x="17" y="25" width="11" height="5" rx="1"/><rect x="30" y="25" width="11" height="5" rx="1"/><rect x="43" y="25" width="11" height="5" rx="1"/><rect x="56" y="25" width="11" height="5" rx="1"/><rect x="69" y="25" width="11" height="5" rx="1"/><rect x="82" y="25" width="11" height="5" rx="1"/><rect x="95" y="25" width="11" height="5" rx="1"/>
+          <rect x="4" y="32" width="11" height="5" rx="1"/><rect x="17" y="32" width="11" height="5" rx="1"/><rect x="30" y="32" width="11" height="5" rx="1"/><rect x="43" y="32" width="11" height="5" rx="1"/><rect x="56" y="32" width="11" height="5" rx="1"/><rect x="69" y="32" width="11" height="5" rx="1"/><rect x="82" y="32" width="11" height="5" rx="1"/><rect x="95" y="32" width="11" height="5" rx="1"/>
+          <rect x="4" y="39" width="11" height="5" rx="1"/><rect x="17" y="39" width="11" height="5" rx="1"/><rect x="30" y="39" width="11" height="5" rx="1"/><rect x="43" y="39" width="11" height="5" rx="1"/><rect x="56" y="39" width="11" height="5" rx="1"/><rect x="69" y="39" width="11" height="5" rx="1"/><rect x="82" y="39" width="11" height="5" rx="1"/><rect x="95" y="39" width="11" height="5" rx="1"/>
+          <rect x="4" y="46" width="11" height="5" rx="1"/><rect x="17" y="46" width="11" height="5" rx="1"/><rect x="30" y="46" width="11" height="5" rx="1"/><rect x="43" y="46" width="11" height="5" rx="1"/><rect x="56" y="46" width="11" height="5" rx="1"/><rect x="69" y="46" width="11" height="5" rx="1"/><rect x="82" y="46" width="11" height="5" rx="1"/><rect x="95" y="46" width="11" height="5" rx="1"/>
+        </g>
+        <text x="56" y="70" text-anchor="middle" class="mono tiny">T frames →</text>
+      </g>
+
+      <!-- Arrow to Step 16 -->
+      <line x1="118" y1="47" x2="134" y2="47" stroke="#475569" stroke-width="1.5" marker-end="url(#arr2)"/>
+
+      <!-- Step 16 Grid -->
+      <text x="194" y="11" text-anchor="middle" class="mono badge" fill="#3B5BDB">STEP 16 · COARSE</text>
+      <g transform="translate(138, 18)">
+        <rect x="0" y="0" width="112" height="58" rx="4" fill="#F8FAFC" stroke="#93C5FD"/>
+        <!-- c0: mostly revealed indigo -->
+        <g fill="#3B5BDB">
+          <rect x="4" y="4" width="11" height="5" rx="1"/><rect x="17" y="4" width="11" height="5" rx="1"/><rect x="30" y="4" width="11" height="5" rx="1"/><rect x="43" y="4" width="11" height="5" rx="1"/><rect x="56" y="4" width="11" height="5" rx="1"/><rect x="69" y="4" width="11" height="5" rx="1"/><rect x="82" y="4" width="11" height="5" rx="1"/><rect x="95" y="4" width="11" height="5" rx="1"/>
+        </g>
+        <!-- c1: mostly revealed -->
+        <g fill="#3B5BDB">
+          <rect x="4" y="11" width="11" height="5" rx="1"/><rect x="17" y="11" width="11" height="5" rx="1"/><rect x="43" y="11" width="11" height="5" rx="1"/><rect x="56" y="11" width="11" height="5" rx="1"/><rect x="69" y="11" width="11" height="5" rx="1"/><rect x="95" y="11" width="11" height="5" rx="1"/>
+        </g>
+        <g fill="#CBD5E1"><rect x="30" y="11" width="11" height="5" rx="1"/><rect x="82" y="11" width="11" height="5" rx="1"/></g>
+        <!-- c2: half revealed teal -->
+        <g fill="#0F766E">
+          <rect x="4" y="18" width="11" height="5" rx="1"/><rect x="30" y="18" width="11" height="5" rx="1"/><rect x="56" y="18" width="11" height="5" rx="1"/><rect x="82" y="18" width="11" height="5" rx="1"/>
+        </g>
+        <g fill="#CBD5E1"><rect x="17" y="18" width="11" height="5" rx="1"/><rect x="43" y="18" width="11" height="5" rx="1"/><rect x="69" y="18" width="11" height="5" rx="1"/><rect x="95" y="18" width="11" height="5" rx="1"/></g>
+        <!-- c3..c6: mostly masked with sparse reveals -->
+        <g fill="#CBD5E1">
+          <rect x="4" y="25" width="11" height="5" rx="1"/><rect x="30" y="25" width="11" height="5" rx="1"/><rect x="43" y="25" width="11" height="5" rx="1"/><rect x="69" y="25" width="11" height="5" rx="1"/><rect x="82" y="25" width="11" height="5" rx="1"/><rect x="95" y="25" width="11" height="5" rx="1"/>
+          <rect x="4" y="32" width="11" height="5" rx="1"/><rect x="17" y="32" width="11" height="5" rx="1"/><rect x="30" y="32" width="11" height="5" rx="1"/><rect x="43" y="32" width="11" height="5" rx="1"/><rect x="56" y="32" width="11" height="5" rx="1"/><rect x="82" y="32" width="11" height="5" rx="1"/><rect x="95" y="32" width="11" height="5" rx="1"/>
+          <rect x="4" y="39" width="11" height="5" rx="1"/><rect x="17" y="39" width="11" height="5" rx="1"/><rect x="30" y="39" width="11" height="5" rx="1"/><rect x="43" y="39" width="11" height="5" rx="1"/><rect x="56" y="39" width="11" height="5" rx="1"/><rect x="69" y="39" width="11" height="5" rx="1"/><rect x="82" y="39" width="11" height="5" rx="1"/><rect x="95" y="39" width="11" height="5" rx="1"/>
+          <rect x="4" y="46" width="11" height="5" rx="1"/><rect x="17" y="46" width="11" height="5" rx="1"/><rect x="30" y="46" width="11" height="5" rx="1"/><rect x="43" y="46" width="11" height="5" rx="1"/><rect x="56" y="46" width="11" height="5" rx="1"/><rect x="69" y="46" width="11" height="5" rx="1"/><rect x="82" y="46" width="11" height="5" rx="1"/><rect x="95" y="46" width="11" height="5" rx="1"/>
+        </g>
+        <g fill="#0F766E"><rect x="17" y="25" width="11" height="5" rx="1"/><rect x="56" y="25" width="11" height="5" rx="1"/><rect x="69" y="32" width="11" height="5" rx="1"/></g>
+        <text x="56" y="70" text-anchor="middle" class="mono tiny">c0..c7 ↓</text>
+      </g>
+
+      <!-- Arrow to Step 32 -->
+      <line x1="256" y1="47" x2="272" y2="47" stroke="#475569" stroke-width="1.5" marker-end="url(#arr2)"/>
+
+      <!-- Step 32 Grid -->
+      <text x="332" y="11" text-anchor="middle" class="mono badge" fill="#0F766E">STEP 32 · DONE</text>
+      <g transform="translate(276, 18)">
+        <rect x="0" y="0" width="112" height="58" rx="4" fill="#ECFAF8" stroke="#5EEAD4"/>
+        <g fill="#3B5BDB">
+          <rect x="4" y="4" width="11" height="5" rx="1"/><rect x="17" y="4" width="11" height="5" rx="1"/><rect x="30" y="4" width="11" height="5" rx="1"/><rect x="43" y="4" width="11" height="5" rx="1"/><rect x="56" y="4" width="11" height="5" rx="1"/><rect x="69" y="4" width="11" height="5" rx="1"/><rect x="82" y="4" width="11" height="5" rx="1"/><rect x="95" y="4" width="11" height="5" rx="1"/>
+          <rect x="4" y="11" width="11" height="5" rx="1"/><rect x="17" y="11" width="11" height="5" rx="1"/><rect x="30" y="11" width="11" height="5" rx="1"/><rect x="43" y="11" width="11" height="5" rx="1"/><rect x="56" y="11" width="11" height="5" rx="1"/><rect x="69" y="11" width="11" height="5" rx="1"/><rect x="82" y="11" width="11" height="5" rx="1"/><rect x="95" y="11" width="11" height="5" rx="1"/>
+        </g>
+        <g fill="#0F766E">
+          <rect x="4" y="18" width="11" height="5" rx="1"/><rect x="17" y="18" width="11" height="5" rx="1"/><rect x="30" y="18" width="11" height="5" rx="1"/><rect x="43" y="18" width="11" height="5" rx="1"/><rect x="56" y="18" width="11" height="5" rx="1"/><rect x="69" y="18" width="11" height="5" rx="1"/><rect x="82" y="18" width="11" height="5" rx="1"/><rect x="95" y="18" width="11" height="5" rx="1"/>
+          <rect x="4" y="25" width="11" height="5" rx="1"/><rect x="17" y="25" width="11" height="5" rx="1"/><rect x="30" y="25" width="11" height="5" rx="1"/><rect x="43" y="25" width="11" height="5" rx="1"/><rect x="56" y="25" width="11" height="5" rx="1"/><rect x="69" y="25" width="11" height="5" rx="1"/><rect x="82" y="25" width="11" height="5" rx="1"/><rect x="95" y="25" width="11" height="5" rx="1"/>
+          <rect x="4" y="32" width="11" height="5" rx="1"/><rect x="17" y="32" width="11" height="5" rx="1"/><rect x="30" y="32" width="11" height="5" rx="1"/><rect x="43" y="32" width="11" height="5" rx="1"/><rect x="56" y="32" width="11" height="5" rx="1"/><rect x="69" y="32" width="11" height="5" rx="1"/><rect x="82" y="32" width="11" height="5" rx="1"/><rect x="95" y="32" width="11" height="5" rx="1"/>
+        </g>
+        <g fill="#D95D39">
+          <rect x="4" y="39" width="11" height="5" rx="1"/><rect x="17" y="39" width="11" height="5" rx="1"/><rect x="30" y="39" width="11" height="5" rx="1"/><rect x="43" y="39" width="11" height="5" rx="1"/><rect x="56" y="39" width="11" height="5" rx="1"/><rect x="69" y="39" width="11" height="5" rx="1"/><rect x="82" y="39" width="11" height="5" rx="1"/><rect x="95" y="39" width="11" height="5" rx="1"/>
+          <rect x="4" y="46" width="11" height="5" rx="1"/><rect x="17" y="46" width="11" height="5" rx="1"/><rect x="30" y="46" width="11" height="5" rx="1"/><rect x="43" y="46" width="11" height="5" rx="1"/><rect x="56" y="46" width="11" height="5" rx="1"/><rect x="69" y="46" width="11" height="5" rx="1"/><rect x="82" y="46" width="11" height="5" rx="1"/><rect x="95" y="46" width="11" height="5" rx="1"/>
+        </g>
+        <text x="56" y="70" text-anchor="middle" class="mono tiny">→ to DAC</text>
+      </g>
+    </g>
+
+    <!-- GPU-resident CUDA Graph box -->
+    <g transform="translate(18, 162)">
+      <rect width="388" height="186" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-dasharray="5 3"/>
+      <text x="14" y="22" class="mono badge" fill="#0F766E">SINGLE CUDA GRAPH · REPLAYED 32× WITH ZERO HOST SYNC</text>
+
+      <!-- Loop boxes -->
+      <rect x="14" y="34" width="110" height="44" rx="7" fill="#FFFFFF" stroke="#94A3B8"/>
+      <text x="69" y="52" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#0F172A">k_embed</text>
+      <text x="69" y="67" text-anchor="middle" class="sans tiny">sum 8 codebooks</text>
+
+      <line x1="124" y1="56" x2="142" y2="56" stroke="#475569" stroke-width="1.5" marker-end="url(#arr2)"/>
+
+      <rect x="144" y="34" width="112" height="44" rx="7" fill="#EEF2FF" stroke="#818CF8"/>
+      <text x="200" y="52" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#3730A3">28× Qwen3</text>
+      <text x="200" y="67" text-anchor="middle" class="sans tiny">bidir, no KV cache</text>
+
+      <line x1="256" y1="56" x2="274" y2="56" stroke="#475569" stroke-width="1.5" marker-end="url(#arr2)"/>
+
+      <rect x="276" y="34" width="98" height="44" rx="7" fill="#FEF7E6" stroke="#F59E0B"/>
+      <text x="325" y="52" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#92400E">audio_heads</text>
+      <text x="325" y="67" text-anchor="middle" class="sans tiny">2T × 8200 f32</text>
+
+      <!-- Down arrow to score/select -->
+      <path d="M 325 78 L 325 98" fill="none" stroke="#475569" stroke-width="1.5" marker-end="url(#arr2)"/>
+
+      <rect x="196" y="100" width="178" height="44" rx="7" fill="#FFFFFF" stroke="#0F766E"/>
+      <text x="285" y="118" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#0F766E">k_score (1 warp / pos)</text>
+      <text x="285" y="133" text-anchor="middle" class="sans tiny">CFG log_softmax + splitmix64</text>
+
+      <line x1="196" y1="122" x2="176" y2="122" stroke="#475569" stroke-width="1.5" marker-end="url(#arr2)"/>
+
+      <rect x="14" y="100" width="160" height="44" rx="7" fill="#ECFAF8" stroke="#0F766E"/>
+      <text x="94" y="118" text-anchor="middle" class="mono" font-size="11" font-weight="700" fill="#0F766E">k_select (1 block)</text>
+      <text x="94" y="133" text-anchor="middle" class="sans tiny">8-bit radix top-k · *stepp += 1</text>
+
+      <!-- Feedback arrow back to k_embed -->
+      <path d="M 69 100 L 69 80" fill="none" stroke="#0F766E" stroke-width="1.6" marker-end="url(#arrTeal)"/>
+
+      <text x="14" y="168" class="sans" font-size="10.5" fill="#475569">GPU owns <tspan class="mono" fill="#0F172A">tok[T][8]</tspan>, <tspan class="mono" fill="#0F172A">sched[32]</tspan> &amp; <tspan class="mono" fill="#0F172A">*stepp</tspan> — zero host round-trips.</text>
+    </g>
+  </g>
+
+  <!-- RIGHT PANEL: Zero-Padding CFG Packing -->
+  <g transform="translate(468, 74)">
+    <rect width="466" height="366" rx="12" fill="#FFFFFF" stroke="#E2DCD0" stroke-width="1.3"/>
+    <text x="18" y="26" class="sans card-title">2. Zero-Padding CFG Packing (20 – 33% Less Compute)</text>
+    <text x="18" y="43" class="sans small">Conditional &amp; unconditional streams pack tightly into one M = Sc + T matrix.</text>
+
+    <!-- HF Padded comparison -->
+    <g transform="translate(18, 60)">
+      <text x="0" y="11" class="mono badge" fill="#991B1B">HUGGINGFACE · PADDED BATCH [2, Sc]</text>
+      <!-- Row 0: Cond -->
+      <rect x="0" y="18" width="90" height="26" rx="4" fill="#DBEAFE" stroke="#60A5FA"/>
+      <text x="45" y="35" text-anchor="middle" class="mono" font-size="10" fill="#1E40AF">Text (n_txt)</text>
+      <rect x="92" y="18" width="120" height="26" rx="4" fill="#FEF3C7" stroke="#F59E0B"/>
+      <text x="152" y="35" text-anchor="middle" class="mono" font-size="10" fill="#92400E">Ref Voice (R)</text>
+      <rect x="214" y="18" width="216" height="26" rx="4" fill="#DCFCE7" stroke="#22C55E"/>
+      <text x="322" y="35" text-anchor="middle" class="mono" font-size="10" fill="#166534">Target Tokens (T)</text>
+
+      <!-- Row 1: Uncond with dead padding -->
+      <rect x="0" y="48" width="212" height="26" rx="4" fill="#FEE2E2" stroke="#F87171" stroke-dasharray="4 2"/>
+      <text x="106" y="65" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#991B1B">DEAD PADDING (wasted GEMM FLOPs)</text>
+      <rect x="214" y="48" width="216" height="26" rx="4" fill="#DCFCE7" stroke="#22C55E"/>
+      <text x="322" y="65" text-anchor="middle" class="mono" font-size="10" fill="#166534">Target Tokens (T)</text>
+    </g>
+
+    <!-- pure-voice flat packed -->
+    <g transform="translate(18, 154)">
+      <text x="0" y="11" class="mono badge" fill="#0F766E">PURE-VOICE · FLAT PACKED [M = Sc + T, 1024]</text>
+
+      <!-- Single packed strip -->
+      <rect x="0" y="18" width="68" height="32" rx="4" fill="#DBEAFE" stroke="#3B82F6"/>
+      <text x="34" y="38" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#1E40AF">Text</text>
+
+      <rect x="70" y="18" width="90" height="32" rx="4" fill="#FEF3C7" stroke="#D97706"/>
+      <text x="115" y="38" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#92400E">Ref (R)</text>
+
+      <rect x="162" y="18" width="132" height="32" rx="4" fill="#DCFCE7" stroke="#16A34A"/>
+      <text x="228" y="38" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#166534">Cond Target (T)</text>
+
+      <rect x="298" y="18" width="132" height="32" rx="4" fill="#FFEDD5" stroke="#EA580C"/>
+      <text x="364" y="38" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#9A3412">Uncond Target (T)</text>
+
+      <!-- Braces / Segment markers -->
+      <!-- Segment A: [0, Sc) -->
+      <path d="M 2 55 L 2 62 L 292 62 L 292 55" fill="none" stroke="#3B5BDB" stroke-width="1.5"/>
+      <text x="147" y="75" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#3B5BDB">Segment 0: [0, Sc) — pos 0..Sc-1</text>
+
+      <!-- Segment B: [Sc, Sc+T) -->
+      <path d="M 300 55 L 300 62 L 428 62 L 428 55" fill="none" stroke="#EA580C" stroke-width="1.5"/>
+      <text x="364" y="75" text-anchor="middle" class="mono" font-size="10" font-weight="700" fill="#EA580C">[Sc, M) · pos 0..T-1</text>
+    </g>
+
+    <!-- How each stage sees M -->
+    <g transform="translate(18, 246)">
+      <rect width="430" height="102" rx="8" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="14" y="21" class="sans" font-size="11.5" font-weight="700" fill="#0F172A">How each kernel slices the packed matrix:</text>
+
+      <circle cx="22" cy="40" r="4" fill="#0F766E"/>
+      <text x="34" y="44" class="sans small"><tspan font-weight="700" fill="#0F172A">All GEMMs &amp; Norms:</tspan> treat all <tspan class="mono">M = Sc + T</tspan> rows as one flat batch.</text>
+
+      <circle cx="22" cy="61" r="4" fill="#3B5BDB"/>
+      <text x="34" y="65" class="sans small"><tspan font-weight="700" fill="#0F172A">RoPE &amp; Attention:</tspan> reset pos to 0 at <tspan class="mono">Sc</tspan>, run 2 segments (no mask!).</text>
+
+      <circle cx="22" cy="82" r="4" fill="#D95D39"/>
+      <text x="34" y="86" class="sans small"><tspan font-weight="700" fill="#0F172A">Final Norm &amp; Heads:</tspan> slice <tspan class="mono">h[Sc - T .. Sc + T)</tspan> — only <tspan class="mono">2T</tspan> rows.</text>
+    </g>
+  </g>
+</svg>
