@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="455" viewBox="0 0 960 455" role="img" aria-label="Custom FlashAttention attn_f16_k architecture with GQA 2:1, 3-tile ping-pong cp.async, and mixed-precision P times V">
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="455" viewBox="0 0 960 455" role="img" aria-label="Custom FlashAttention attn_f16_k architecture with GQA 2:1, 3-tile rotating cp.async, and mixed-precision P times V">
   <defs>
     <style>
       .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
@@ -25,10 +25,10 @@
   <rect x="1" y="1" width="958" height="453" rx="14" fill="url(#bg4)" stroke="#E2DCD0" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="28" y="34" class="sans title">Custom FlashAttention (attn_f16_k): GQA 2:1 &amp; 3-Tile Ping-Pong</text>
-  <text x="28" y="53" class="sans subtitle">128 threads · 48 KB SMEM · 2 blocks/SM · 0 register spills · 53.5 TFLOPS on case2 (up from 34.4 TFLOPS)</text>
+  <text x="28" y="34" class="sans title">Custom FlashAttention (attn_f16_k): GQA 2:1 &amp; 3 Rotating Tiles</text>
+  <text x="28" y="53" class="sans subtitle">128 threads · 48 KB SMEM · 2 blocks/SM · 0 register spills · 206 registers per thread · overlapping K and V loads</text>
 
-  <!-- LEFT PANEL: GQA 2:1 + 3-Tile SMEM Ping-Pong -->
+  <!-- LEFT PANEL: GQA 2:1 + Rotating SMEM tiles -->
   <g transform="translate(26, 72)">
     <rect width="516" height="286" rx="12" fill="#FFFFFF" stroke="#E2DCD0" stroke-width="1.3"/>
     <text x="18" y="25" class="sans card-title">Inside One Threadblock (kvh ∈ 0..7 · 4 Warps = 128 Threads)</text>
@@ -53,30 +53,28 @@
     <g transform="translate(18, 122)">
       <text x="0" y="11" class="mono badge" fill="#B45309">48 KB SHARED MEMORY = 3 × [64×128] f16 XOR-SWIZZLED TILES (16 KB EACH)</text>
 
-      <!-- buf0: Q then V -->
+      <!-- buf0: Q then K -->
       <rect x="0" y="20" width="150" height="84" rx="8" fill="#FFF1EC" stroke="#EA580C" stroke-width="1.5"/>
       <text x="75" y="38" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#C2410C">buf0 (16 KB)</text>
       <text x="75" y="55" text-anchor="middle" class="sans small">1. Loads Q → regs</text>
-      <text x="75" y="71" text-anchor="middle" class="sans small" font-weight="700" fill="#9A3412">2. Reused for V[kt]</text>
-      <text x="75" y="92" text-anchor="middle" class="mono tiny">from qkv[:, 3072:]</text>
+      <text x="75" y="71" text-anchor="middle" class="sans small" font-weight="700" fill="#9A3412">2. Reused for K[1]</text>
+      <text x="75" y="92" text-anchor="middle" class="mono tiny">during softmax</text>
 
-      <!-- buf1: K even -->
+      <!-- buf1: K then V -->
       <rect x="165" y="20" width="150" height="84" rx="8" fill="#ECFAF8" stroke="#0F766E" stroke-width="1.5"/>
       <text x="240" y="38" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#0F766E">buf1 (16 KB)</text>
-      <text x="240" y="55" text-anchor="middle" class="sans small">K[kt] (even tiles)</text>
-      <text x="240" y="71" text-anchor="middle" class="sans small">active in Q@Kᵀ</text>
-      <text x="240" y="92" text-anchor="middle" class="mono tiny">ldmatrix · 0 conflicts</text>
+      <text x="240" y="55" text-anchor="middle" class="sans small">1. K[0] for Q@Kᵀ</text>
+      <text x="240" y="71" text-anchor="middle" class="sans small">2. Reused for V[1]</text>
+      <text x="240" y="92" text-anchor="middle" class="mono tiny">during P@V</text>
 
-      <!-- buf2: K odd -->
+      <!-- buf2: V then K -->
       <rect x="330" y="20" width="150" height="84" rx="8" fill="#FEF7E6" stroke="#D97706" stroke-width="1.5"/>
       <text x="405" y="38" text-anchor="middle" class="mono" font-size="11.5" font-weight="700" fill="#B45309">buf2 (16 KB)</text>
-      <text x="405" y="55" text-anchor="middle" class="sans small">K[kt+1] (odd tiles)</text>
-      <text x="405" y="71" text-anchor="middle" class="sans small">prefetched via</text>
-      <text x="405" y="92" text-anchor="middle" class="mono tiny">cp.async.cg in flight</text>
+      <text x="405" y="55" text-anchor="middle" class="sans small">1. V[0] for P@V</text>
+      <text x="405" y="71" text-anchor="middle" class="sans small">2. Reused for K[2]</text>
+      <text x="405" y="92" text-anchor="middle" class="mono tiny">during softmax</text>
 
-      <!-- Ping-pong curved arrow between buf1 and buf2 -->
-      <path d="M 278 106 Q 322 124 366 106" fill="none" stroke="#0F766E" stroke-width="1.6" marker-end="url(#arr4t)" marker-start="url(#arr4t)"/>
-      <text x="322" y="132" text-anchor="middle" class="mono tiny" fill="#0F766E">ping-pong K[kt] ↔ K[kt+1]</text>
+      <text x="355" y="132" text-anchor="middle" class="mono tiny" fill="#0F766E">All three buffers rotate roles</text>
       <text x="0" y="132" class="sans small" fill="#475569"><tspan font-weight="700" fill="#C2410C">Zero-copy V:</tspan> no separate V buffer or copy!</text>
     </g>
   </g>
@@ -90,7 +88,7 @@
     <g transform="translate(18, 40)">
       <rect width="340" height="52" rx="8" fill="#EEF2FF" stroke="#818CF8"/>
       <text x="12" y="20" class="mono badge" fill="#3B5BDB">A · Q @ Kᵀ  (mma16816 · FP32 acc)</text>
-      <text x="12" y="38" class="sans small">Overlaps <tspan class="mono">cp.async</tspan> of <tspan class="mono">V[kt]</tspan> into <tspan class="mono">buf0</tspan></text>
+      <text x="12" y="38" class="sans small">Overlaps <tspan class="mono">cp.async</tspan> of <tspan class="mono">V[kt]</tspan> from <tspan class="mono">qkv</tspan></text>
     </g>
 
     <line x1="188" y1="92" x2="188" y2="108" stroke="#475569" stroke-width="1.6" marker-end="url(#arr4)"/>
@@ -111,7 +109,7 @@
       <text x="12" y="20" class="mono badge" fill="#0F766E">C · P @ V  (2× FP16 TC → FP32 FOLD)</text>
       <text x="12" y="38" class="sans small">• Tile sum <tspan class="mono">oh</tspan> via <tspan class="mono">mma16816_f16</tspan> (2× speed!)</text>
       <text x="12" y="55" class="sans small">• Fold into running <tspan class="mono">FP32 o</tspan>: <tspan class="mono">fmaf(o, α, oh)</tspan></text>
-      <text x="12" y="72" class="sans small">• Safe: <tspan class="mono">P ∈ [0,1]</tspan> over 64 keys never swamps</text>
+      <text x="12" y="72" class="sans small">• Prefetch <tspan class="mono">V[kt+1]</tspan> into the old K buffer</text>
     </g>
   </g>
 

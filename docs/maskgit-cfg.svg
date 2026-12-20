@@ -208,13 +208,13 @@
       <text x="14" y="21" class="sans" font-size="11.5" font-weight="700" fill="#0F172A">How each kernel slices the packed matrix:</text>
 
       <circle cx="22" cy="40" r="4" fill="#0F766E"/>
-      <text x="34" y="44" class="sans small"><tspan font-weight="700" fill="#0F172A">All GEMMs &amp; Norms:</tspan> treat all <tspan class="mono">M = Sc + T</tspan> rows as one flat batch.</text>
+      <text x="34" y="44" class="sans small"><tspan font-weight="700" fill="#0F172A">Layers 1–27</tspan> process all <tspan class="mono">M = Sc + T</tspan> rows as one flat batch.</text>
 
       <circle cx="22" cy="61" r="4" fill="#3B5BDB"/>
       <text x="34" y="65" class="sans small"><tspan font-weight="700" fill="#0F172A">RoPE &amp; Attention:</tspan> reset pos to 0 at <tspan class="mono">Sc</tspan>, run 2 segments (no mask!).</text>
 
       <circle cx="22" cy="82" r="4" fill="#D95D39"/>
-      <text x="34" y="86" class="sans small"><tspan font-weight="700" fill="#0F172A">Final Norm &amp; Heads:</tspan> slice <tspan class="mono">h[Sc - T .. Sc + T)</tspan> — only <tspan class="mono">2T</tspan> rows.</text>
+      <text x="34" y="86" class="sans small"><tspan font-weight="700" fill="#0F172A">Layer 28</tspan> keeps all keys and values but only <tspan class="mono">2T</tspan> target queries.</text>
     </g>
   </g>
 </svg>

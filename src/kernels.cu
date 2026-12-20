@@ -133,12 +133,12 @@ __global__ void __launch_bounds__(256) qkv_k(const I *qkv, int M, int Sc, const 
 /* ------------------------------------------------------------------------------------------------------------ */
 #define AF_R 8
 __global__ void __launch_bounds__(128) attn_f32_k(const float *Q, const float *K, const float *V, int Sc, int T,
-                                                  int groups_c, float *O) {
+                                                  int groups_c, int first, float *O) {
     extern __shared__ float smf[];
     float *sq = smf, *sc = smf + AF_R * 128;
     int h = blockIdx.y, kvh = h >> 1, g = blockIdx.x;
     int seg0, L, q0;
-    if (g < groups_c) seg0 = 0, L = Sc, q0 = g * AF_R;
+    if (g < groups_c) seg0 = 0, L = Sc, q0 = first + g * AF_R;
     else seg0 = Sc, L = T, q0 = (g - groups_c) * AF_R;
     int nq = min(AF_R, L - q0), tid = threadIdx.x;
     for (int i = tid; i < AF_R * 128; i += 128) {
@@ -234,13 +234,13 @@ __device__ __forceinline__ float2 unpack_h2(uint32_t u) {
    Grid dim3(8, tiles_c + tiles_u) launches all long conditional tiles first (LPT). V is read from qkv[:, 3072:]. */
 #define FA_SMEM (3 * 64 * 128 * 2)
 __global__ void __launch_bounds__(128, 2) attn_f16_k(const __half *Q, const __half *K, const __half *qkv, int Sc, int T,
-                                                     int tiles_c, __half *O) {
+                                                     int tiles_c, int first, __half *O) {
     extern __shared__ __align__(128) unsigned char smraw[];
     __half *buf0 = (__half *)smraw, *buf1 = buf0 + 64 * 128, *buf2 = buf1 + 64 * 128;
     const int kvh = blockIdx.x, tb = blockIdx.y, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
     const int subh = warp >> 1, h = kvh * 2 + subh, w_in_h = warp & 1;
     int seg0, L, q0;
-    if (tb < tiles_c) seg0 = 0, L = Sc, q0 = tb * 32;
+    if (tb < tiles_c) seg0 = 0, L = Sc, q0 = first + tb * 32;
     else seg0 = Sc, L = T, q0 = (tb - tiles_c) * 32;
 
     for (int i = tid; i < 64 * 16; i += 128) {
@@ -264,13 +264,15 @@ __global__ void __launch_bounds__(128, 2) attn_f16_k(const __half *Q, const __ha
     };
     load_k(buf1, 0);
     cp_commit();
-    cp_wait<0>();
+    load_v(buf2, 0);
+    cp_commit();
+    cp_wait<1>();
     __syncthreads();
 
     uint32_t qa[8][4];
 #pragma unroll
     for (int kk = 0; kk < 8; kk++) ldm4(qa[kk], buf0 + swz(warp * 16 + (lane & 15), kk * 2 + (lane >> 4)));
-    __syncthreads(); /* buf0 is now free for V tiles */
+    __syncthreads(); /* buf0 is now free for the next K tile */
 
     const int nkt = (L + 63) / 64, g = lane >> 2, t4 = lane & 3;
     const float sl2 = 0.12751743074f; /* log2(e) / sqrt(128) */
@@ -278,12 +280,10 @@ __global__ void __launch_bounds__(128, 2) attn_f16_k(const __half *Q, const __ha
 #pragma unroll
     for (int j = 0; j < 16; j++) o[j][0] = o[j][1] = o[j][2] = o[j][3] = 0;
 
+    /* Rotate three tiles. Prefetch the next K during softmax and the next V
+       during P @ V, reusing each buffer only after all warps have read it. */
+    __half *kcur = buf1, *vcur = buf2, *knxt = buf0;
     for (int kt = 0; kt < nkt; kt++) {
-        __half *kcur = (kt & 1) ? buf2 : buf1;
-        __half *knxt = (kt & 1) ? buf1 : buf2;
-        load_v(buf0, kt);
-        cp_commit();
-
         float s[8][4];
 #pragma unroll
         for (int j = 0; j < 8; j++) s[j][0] = s[j][1] = s[j][2] = s[j][3] = 0;
@@ -296,6 +296,10 @@ __global__ void __launch_bounds__(128, 2) attn_f16_k(const __half *Q, const __ha
                 mma16816(s[2 * np], qa[kk], b[0], b[1]);
                 mma16816(s[2 * np + 1], qa[kk], b[2], b[3]);
             }
+        }
+        if (kt + 1 < nkt) {
+            load_k(knxt, kt + 1);
+            cp_commit();
         }
         /* softmax online (base 2) */
         float mx0 = -INFINITY, mx1 = -INFINITY;
@@ -346,13 +350,15 @@ __global__ void __launch_bounds__(128, 2) attn_f16_k(const __half *Q, const __ha
         }
 
         if (kt + 1 < nkt) {
-            load_k(knxt, kt + 1);
-            cp_commit();
-            cp_wait<1>(); /* V[kt] in buf0 is ready; K[kt+1] stays in flight into knxt */
+            cp_wait<1>(); /* V[kt] ready, K[kt+1] in flight */
         } else {
             cp_wait<0>(); /* last tile: wait directly for V[kt] */
         }
         __syncthreads();
+        if (kt + 1 < nkt) {
+            load_v(kcur, kt + 1);
+            cp_commit();
+        }
         /* P @ V per 64-key tile accumulated in f16 (2x Tensor Core throughput), then folded into f32 running o */
         uint32_t oh[16][2];
 #pragma unroll
@@ -362,7 +368,7 @@ __global__ void __launch_bounds__(128, 2) attn_f16_k(const __half *Q, const __ha
 #pragma unroll
             for (int dp = 0; dp < 8; dp++) {
                 uint32_t b[4];
-                ldm4t(b, buf0 + swz(16 * kk + (lane & 7) + (((lane >> 3) & 1) << 3), dp * 2 + (lane >> 4)));
+                ldm4t(b, vcur + swz(16 * kk + (lane & 7) + (((lane >> 3) & 1) << 3), dp * 2 + (lane >> 4)));
                 mma16816_f16(oh[2 * dp], pa[kk], b[0], b[1]);
                 mma16816_f16(oh[2 * dp + 1], pa[kk], b[2], b[3]);
             }
@@ -376,7 +382,11 @@ __global__ void __launch_bounds__(128, 2) attn_f16_k(const __half *Q, const __ha
             o[j][3] = fmaf(o[j][3], a1, f1.y);
         }
         if (kt + 1 < nkt) {
-            cp_wait<0>(); /* K[kt+1] ready and all warps finished reading V[kt] */
+            cp_wait<1>(); /* K[kt+1] ready, V[kt+1] in flight */
+            __half *prev = vcur;
+            vcur = kcur;
+            kcur = knxt;
+            knxt = prev;
             __syncthreads();
         }
     }
@@ -435,16 +445,12 @@ gemm_h16f32_k(const __half *__restrict__ W, const __half *__restrict__ X, __half
     const uint32_t sm_base = smem_u32(smraw);
 
     /* N-major stripe of width 4 for L2 locality (X stays resident in L2, W streamed once) */
-    const int ntiles_m = (M + BM - 1) / BM, ntiles_n = N / N_STEP;
-    constexpr int SWN = 4;
-    int lin = blockIdx.x, grp_sz = SWN * ntiles_m, grp = lin / grp_sz, rem = lin - grp * grp_sz;
-    int n_in_grp = min(SWN, ntiles_n - grp * SWN);
-    const int bn = grp * SWN + (rem % n_in_grp), bm = rem / n_in_grp;
+    const int bm = blockIdx.x / 4, bn = blockIdx.y * 4 + blockIdx.x % 4;
     const int m0 = bm * BM, n0 = bn * N_STEP;
 
     const int nkt = K / BK;
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
-    const int w_m0 = (warp / W_N) * WM, w_n0 = (warp % W_N) * WN;
+    const int w_m0 = (warp / W_N) * WM, w_n0 = (warp % W_N) * (FUSED_SWIGLU ? WN / 2 : WN);
     const int ld_r0 = tid >> 3, ld_ch = tid & 7;
     const uint32_t ld_sa_off = (uint32_t)swz64(ld_r0, ld_ch) * 2u;
     const uint32_t ld_sb_off = SA_BYTES + ld_sa_off;
@@ -493,11 +499,20 @@ gemm_h16f32_k(const __half *__restrict__ W, const __half *__restrict__ X, __half
         for (int j = 0; j < TN * 2; j++) cf[i][j][0] = cf[i][j][1] = cf[i][j][2] = cf[i][j][3] = 0.f;
 
     uint32_t fa[2][TM][4], fb[2][TN][4];
+    /* Each fused warp owns 16 gate columns and the matching 16 up columns.
+       Keep both halves in the same lane so SwiGLU needs no shared-memory exchange. */
+    auto b_offset = [](int j) {
+        if constexpr (FUSED_SWIGLU) {
+            static_assert(BN % WN == 0 && TN % 2 == 0);
+            if (j >= TN / 2) j += (BN - WN) / 32; /* advance to the up half of the B tile */
+        }
+        return j * 2048u;
+    };
     auto preload0 = [&](uint32_t off) {
 #pragma unroll
         for (int i = 0; i < TM; i++) ldm4_u32(fa[0][i], ldm_a[0] + off + i * 2048u);
 #pragma unroll
-        for (int j = 0; j < TN; j++) ldm4_u32(fb[0][j], ldm_b[0] + off + j * 2048u);
+        for (int j = 0; j < TN; j++) ldm4_u32(fb[0][j], ldm_b[0] + off + b_offset(j));
     };
 
     auto compute_stage = [&](uint32_t cur_off) {
@@ -513,7 +528,7 @@ gemm_h16f32_k(const __half *__restrict__ W, const __half *__restrict__ X, __half
 #pragma unroll
                 for (int i = 0; i < TM; i++) ldm4_u32(fa[q][i], ldm_a[ks + 1] + cur_off + i * 2048u);
 #pragma unroll
-                for (int j = 0; j < TN; j++) ldm4_u32(fb[q][j], ldm_b[ks + 1] + cur_off + j * 2048u);
+                for (int j = 0; j < TN; j++) ldm4_u32(fb[q][j], ldm_b[ks + 1] + cur_off + b_offset(j));
             }
 #pragma unroll
             for (int i = 0; i < TM; i++)
@@ -596,40 +611,16 @@ gemm_h16f32_k(const __half *__restrict__ W, const __half *__restrict__ X, __half
             if (m0 + r < M) *(uint4 *)(Y + (size_t)(m0 + r) * N + n0 + c) = *(const uint4 *)(sE + r * EP_STR + c);
         }
     } else {
-        /* Fused FP32 SwiGLU in SMEM: cols 0..63 = gate, cols 64..127 = up -> coalesced uint4 f16 act */
-        __syncthreads();
-        constexpr int EP_STR = BN + 4; /* 132 floats -> 16B aligned, avoids 32-bank conflict; 64*132*4 = 33.8 KB */
-        float *sEf = (float *)smraw;
-#pragma unroll
-        for (int i = 0; i < TM; i++) {
-            int r0 = w_m0 + i * 16 + g, r1 = r0 + 8;
-#pragma unroll
-            for (int j = 0; j < TN * 2; j++) {
-                int c0 = w_n0 + j * 8 + 2 * t4;
-                *(float2 *)(sEf + r0 * EP_STR + c0) = make_float2(cf[i][j][0], cf[i][j][1]);
-                *(float2 *)(sEf + r1 * EP_STR + c0) = make_float2(cf[i][j][2], cf[i][j][3]);
-            }
-        }
-        __syncthreads();
-        constexpr int VECS = (BN / 2) / 8; /* 64 output halfs / 8 = 8 uint4 per row */
         auto sw = [](float gv, float uv) { return gv / (1.0f + expf(-gv)) * uv; };
 #pragma unroll
-        for (int i = tid; i < BM * VECS; i += NT) {
-            int r = i / VECS, c = (i % VECS) * 8;
-            if (m0 + r < M) {
-                const float *gr = sEf + r * EP_STR + c, *ur = gr + BN / 2;
-                float4 g0 = *(const float4 *)gr, g1 = *(const float4 *)(gr + 4);
-                float4 u0 = *(const float4 *)ur, u1 = *(const float4 *)(ur + 4);
-                __half2 h0 = __floats2half2_rn(sw(g0.x, u0.x), sw(g0.y, u0.y));
-                __half2 h1 = __floats2half2_rn(sw(g0.z, u0.z), sw(g0.w, u0.w));
-                __half2 h2 = __floats2half2_rn(sw(g1.x, u1.x), sw(g1.y, u1.y));
-                __half2 h3 = __floats2half2_rn(sw(g1.z, u1.z), sw(g1.w, u1.w));
-                uint4 out;
-                memcpy(&out.x, &h0, 4);
-                memcpy(&out.y, &h1, 4);
-                memcpy(&out.z, &h2, 4);
-                memcpy(&out.w, &h3, 4);
-                *(uint4 *)(Y + (size_t)(m0 + r) * N + n0 + c) = out;
+        for (int i = 0; i < TM; i++) {
+            int r0 = m0 + w_m0 + i * 16 + g, r1 = r0 + 8;
+#pragma unroll
+            for (int j = 0; j < TN; j++) {
+                int c0 = n0 + w_n0 + j * 8 + 2 * t4;
+                const float *gate = cf[i][j], *up = cf[i][j + TN];
+                if (r0 < M) st2(Y + (size_t)r0 * N + c0, sw(gate[0], up[0]), sw(gate[1], up[1]));
+                if (r1 < M) st2(Y + (size_t)r1 * N + c0, sw(gate[2], up[2]), sw(gate[3], up[3]));
             }
         }
     }
@@ -997,11 +988,11 @@ void k_init(void) {
     cudaFuncSetAttribute(attn_f16_k, cudaFuncAttributePreferredSharedMemoryCarveout, cudaSharedmemCarveoutMaxShared);
     cudaFuncSetAttribute(attn_f32_k, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024);
     constexpr int SM64 = 2 * (64 + 128) * 64 * 2;
-    cudaFuncSetAttribute(gemm_h16f32_k<64, 128, 32, 64, 2, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, SM64);
-    cudaFuncSetAttribute(gemm_h16f32_k<64, 128, 32, 64, 2, false>, cudaFuncAttributePreferredSharedMemoryCarveout,
+    cudaFuncSetAttribute(gemm_h16f32_k<64, 128, 32, 32, 2, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, SM64);
+    cudaFuncSetAttribute(gemm_h16f32_k<64, 128, 32, 32, 2, false>, cudaFuncAttributePreferredSharedMemoryCarveout,
                          cudaSharedmemCarveoutMaxShared);
-    cudaFuncSetAttribute(gemm_h16f32_k<64, 128, 32, 64, 2, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, SM64);
-    cudaFuncSetAttribute(gemm_h16f32_k<64, 128, 32, 64, 2, true>, cudaFuncAttributePreferredSharedMemoryCarveout,
+    cudaFuncSetAttribute(gemm_h16f32_k<64, 128, 32, 32, 2, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, SM64);
+    cudaFuncSetAttribute(gemm_h16f32_k<64, 128, 32, 32, 2, true>, cudaFuncAttributePreferredSharedMemoryCarveout,
                          cudaSharedmemCarveoutMaxShared);
     cudaFuncSetAttribute(dac_resunit_k<64, 64, 8, 32>, cudaFuncAttributePreferredSharedMemoryCarveout,
                          cudaSharedmemCarveoutMaxShared);
@@ -1033,17 +1024,17 @@ void k_qkv(const void *qkv, int M, int Sc, const float *qn, const float *kn, con
         qkv_k<float, float><<<M, 256, 0, s>>>((const float *)qkv, M, Sc, qn, kn, (const float2 *)rope, (float *)Q,
                                               (float *)K);
 }
-void k_attn(const void *Q, const void *K, const void *qkv, int M, int Sc, void *out, int f16, cudaStream_t s) {
+void k_attn(const void *Q, const void *K, const void *qkv, int M, int Sc, int first, void *out, int f16, cudaStream_t s) {
     int T = M - Sc;
     if (f16) {
-        int tc = (Sc + 31) / 32, tu = (T + 31) / 32;
+        int tc = (Sc - first + 31) / 32, tu = (T + 31) / 32;
         attn_f16_k<<<dim3(8, tc + tu), 128, FA_SMEM, s>>>((const __half *)Q, (const __half *)K, (const __half *)qkv, Sc,
-                                                          T, tc, (__half *)out);
+                                                          T, tc, first, (__half *)out);
     } else {
-        int gc = (Sc + AF_R - 1) / AF_R, gu = (T + AF_R - 1) / AF_R;
+        int gc = (Sc - first + AF_R - 1) / AF_R, gu = (T + AF_R - 1) / AF_R;
         size_t sm = (AF_R * 128 + (size_t)AF_R * Sc) * sizeof(float);
-        attn_f32_k<<<dim3(gc + gu, 16), 128, sm, s>>>((const float *)Q, (const float *)K, (const float *)qkv, Sc, T, gc,
-                                                      (float *)out);
+        attn_f32_k<<<dim3(gc + gu, 16), 128, sm, s>>>((const float *)Q, (const float *)K, (const float *)qkv, Sc, T,
+                                                      gc, first, (float *)out);
     }
 }
 void k_swiglu(const void *gu, int M, void *out, int f16, cudaStream_t s) {
@@ -1052,15 +1043,15 @@ void k_swiglu(const void *gu, int M, void *out, int f16, cudaStream_t s) {
 }
 void k_gemm_h_f16(const void *W, int N, int K, const void *X, int M, void *Y, cudaStream_t s) {
     constexpr int SM64 = 2 * (64 + 128) * 64 * 2;
-    int grid = ((M + 63) / 64) * (N / 128);
-    gemm_h16f32_k<64, 128, 32, 64, 2, false>
-        <<<grid, 128, SM64, s>>>((const __half *)W, (const __half *)X, (__half *)Y, M, N, K);
+    dim3 grid(((M + 63) / 64) * 4, N / 512);
+    gemm_h16f32_k<64, 128, 32, 32, 2, false>
+        <<<grid, 256, SM64, s>>>((const __half *)W, (const __half *)X, (__half *)Y, M, N, K);
 }
 void k_gemm_gu_swiglu_f16(const void *W, int N_out, int K, const void *X, int M, void *act, cudaStream_t s) {
     constexpr int SM64 = 2 * (64 + 128) * 64 * 2;
-    int grid = ((M + 63) / 64) * (N_out / 64);
-    gemm_h16f32_k<64, 128, 32, 64, 2, true>
-        <<<grid, 128, SM64, s>>>((const __half *)W, (const __half *)X, (__half *)act, M, N_out, K);
+    dim3 grid(((M + 63) / 64) * 4, N_out / 256);
+    gemm_h16f32_k<64, 128, 32, 32, 2, true>
+        <<<grid, 256, SM64, s>>>((const __half *)W, (const __half *)X, (__half *)act, M, N_out, K);
 }
 void k_score(const float *lc, const float *lu, int T, float guidance, float lpen, float ptemp, uint64_t seed,
              const int *step, const int *tok, int *pred, float *score, cudaStream_t s) {

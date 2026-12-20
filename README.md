@@ -6,14 +6,14 @@ It runs the exact same [OmniVoice](https://github.com/k2-fsa/OmniVoice) speech m
 
 ## Speed and quality
 
-Measured warm on an RTX 3080 (median of 7 runs, 8.8 s reference voice, 32 steps, guidance 2), including audio decoding and post-processing:
+Warm generation on an RTX 3080 with an 8.8 s reference voice, 32 steps and guidance 2. The f16 column shows median latency over nine runs, from input text through audio post-processing. Model loading and WAV file I/O are excluded. The Python times are from the earlier HF benchmark. A [paired comparison with the previous C build](architecture.md#comparing-two-builds) measured 1.5% to 3.3% lower latency with byte-identical WAVs on these four texts.
 
 | Spoken audio length | `pure-voice` (f16) | Original Python (HF fp16) | Speedup |
 |---:|---:|---:|---:|
-| 1.6 s (short phrase) | **0.26 s** | — | — |
-| 5.6 s (one sentence) | **0.38 s** | 1.32 s | 3.5× |
-| 14.1 s (short paragraph) | **0.65 s** | 2.00 s | 3.1× |
-| 20.8 s (long paragraph) | **0.95 s** | 2.80 s | 2.9× |
+| 1.6 s (short phrase) | **0.257 s** | — | — |
+| 5.6 s (one sentence) | **0.372 s** | 1.32 s | 3.5× |
+| 14.1 s (short paragraph) | **0.623 s** | 2.00 s | 3.2× |
+| 20.8 s (long paragraph) | **0.906 s** | 2.80 s | 3.1× |
 
 - **Fast startup:** opening the model takes about **0.25 s** (the Python bridge spent ~5 s per call on imports, loading, and Whisper).
 - **Small memory footprint:** **1.6 GB of VRAM** for the default f16 model (2.5 GB for f32) and ~844 MB of system RAM.
@@ -63,6 +63,12 @@ Each input line needs `{"text": "...", "out": "clip.wav"}` and optionally `seed`
 make ref        # generate f32 reference test cases (tests/ref, tests/ref16)
 make check      # verify f32/f16 accuracy, tokenizer, post-processing, and VRAM ceilings
 make bench      # measure warm generation and decoder latency
+```
+
+To compare two builds, save the earlier executable as `build/purevoice-old` before rebuilding. The script keeps both models loaded, alternates which CLI runs first and checks each pair of WAVs byte for byte. It uses `voices/lucas.pvf` by default. Pass `--voice path/to/voice.pvf` to use another voice.
+
+```bash
+timeout 240 uv run --project bench python -I bench/compare_engine.py build/purevoice-old -n 9
 ```
 
 ## Good to know

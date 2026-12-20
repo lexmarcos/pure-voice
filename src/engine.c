@@ -1,16 +1,16 @@
-/* Engine orchestration: weight loading, one MaskGIT step in a CUDA graph replayed num_step times, DAC decoder.
+/* Engine orchestration: weight loading, one MaskGIT step in a CUDA graph replayed through the last reveal, DAC decoder.
  *
  * One step: rows [0, Sc) are the conditional sequence and [Sc, Sc + T) the unconditional one (target only; HF's
  * generate pads it up to Sc with pads that only attend to themselves, which does not change the target positions).
- * The GEMMs (cuBLAS for now) see all M rows together; attention handles the two sequences separately. The residual
- * stays in f32; the GEMM inputs are f16 in the f16 model. Only the 2T target rows go through the final norm and the
- * audio_heads.
+ * The GEMMs pack both sequences together; attention handles them separately. The last layer only needs target
+ * outputs after QKV. The residual stays in f32; the GEMM inputs are f16 in the f16 model.
  */
 #define _GNU_SOURCE
 #include "../include/purevoice.h"
 
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
+#include <immintrin.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -65,21 +65,6 @@ struct pv_engine {
     int capDT;
     float *dx, *dy, *audio, *da;
 };
-
-static float h2f(uint16_t h) {
-    uint32_t s = (uint32_t)(h & 0x8000) << 16, ex = (h >> 10) & 31, m = h & 1023, u;
-    if (ex == 31) u = s | 0x7f800000u | (m << 13);
-    else if (ex) u = s | ((ex + 112) << 23) | (m << 13);
-    else if (!m) u = s;
-    else { /* subnormal */
-        ex = 113;
-        while (!(m & 1024)) m <<= 1, ex--;
-        u = s | (ex << 23) | ((m & 1023) << 13);
-    }
-    float f;
-    memcpy(&f, &u, 4);
-    return f;
-}
 
 static double now_ms(void) {
     struct timespec t;
@@ -329,14 +314,6 @@ static void gemm_t(pv_engine *e, int f16, const void *Wt, int N, int K, const vo
                                     CUBLAS_GEMM_DEFAULT);
     if (s != CUBLAS_STATUS_SUCCESS) fprintf(stderr, "pure-voice: cublasGemmEx %d (N %d K %d M %d)\n", s, N, K, M);
 }
-/* backbone: f32 output (the residual, the logits); gemm_h: T-typed output (qkv and gu, which become f16 right after) */
-static void gemm(pv_engine *e, const void *Wt, int N, int K, const void *X, int ldx, int M, float *Y, int ldy,
-                 float beta) {
-    pv_gemm_run(e->lt, e->f16, Wt, N, K, X, ldx, M, Y, ldy, beta);
-}
-static void gemm_h(pv_engine *e, const void *Wt, int N, int K, const void *X, int ldx, int M, void *Y, int ldy) {
-    pv_gemm_run(e->lt, e->f16 ? 2 : 0, Wt, N, K, X, ldx, M, Y, ldy, 0.f);
-}
 
 static int ensure_arena(pv_engine *e, int M, int T, int R, char *err, size_t errlen) {
     if (M <= e->capM && T <= e->capT && R <= e->capR) return 0;
@@ -375,43 +352,52 @@ static void step_kernels(pv_engine *e, int Sc, int T, int M, int ns, const pv_pa
         const layer *L = &e->L[l];
         k_rmsnorm(e->h, L->in, M, e->xn, f16, s);
         if (f16) k_gemm_h_f16(L->qkv, 4096, 1024, e->xn, M, e->qkv, s);
-        else gemm_h(e, L->qkv, 4096, 1024, e->xn, 1024, M, e->qkv, 4096);
+        else pv_gemm_run(e->lt, 0, L->qkv, 4096, 1024, e->xn, M, e->qkv, 0.f, M);
         k_qkv(e->qkv, M, Sc, L->qn, L->kn, e->rope, e->Q, e->K, f16, s);
-        k_attn(e->Q, e->K, e->qkv, M, Sc, e->att, f16, s);
-        gemm(e, L->o, 1024, 2048, e->att, 2048, M, e->h, 1024, 1.f);
-        k_rmsnorm(e->h, L->post, M, e->xn, f16, s);
-        if (f16) k_gemm_gu_swiglu_f16(L->gu, 3072, 1024, e->xn, M, e->act, s);
+        /* The last layer still needs every key and value, but only target queries
+           can affect the logits. Both target segments are contiguous in h. */
+        int first = l == NL - 1 ? ns : 0, rows = M - first;
+        float *residual = e->h + (size_t)first * PV_D;
+        k_attn(e->Q, e->K, e->qkv, M, Sc, first, e->att, f16, s);
+        const void *att = (char *)e->att + (size_t)first * 2048 * e->es;
+        /* Retain the full-M tuning bucket for the residuals. Changing the
+           split-K reduction order here can change later MaskGIT decisions. */
+        pv_gemm_run(e->lt, f16, L->o, 1024, 2048, att, rows, residual, 1.f, M);
+        k_rmsnorm(residual, L->post, rows, e->xn, f16, s);
+        if (f16) k_gemm_gu_swiglu_f16(L->gu, 3072, 1024, e->xn, rows, e->act, s);
         else {
-            gemm_h(e, L->gu, 6144, 1024, e->xn, 1024, M, e->gu, 6144);
-            k_swiglu(e->gu, M, e->act, f16, s);
+            pv_gemm_run(e->lt, 0, L->gu, 6144, 1024, e->xn, rows, e->gu, 0.f, M);
+            k_swiglu(e->gu, rows, e->act, f16, s);
         }
-        gemm(e, L->down, 1024, 3072, e->act, 3072, M, e->h, 1024, 1.f);
+        pv_gemm_run(e->lt, f16, L->down, 1024, 3072, e->act, rows, residual, 1.f, M);
     }
     int cfg = M > Sc, nr = cfg ? 2 * T : T;
     k_rmsnorm(e->h + (size_t)(Sc - T) * 1024, e->norm, nr, e->xf, f16, s);
-    gemm(e, e->heads, 8200, 1024, e->xf, 1024, nr, e->logits, 8200, 0.f);
+    pv_gemm_run(e->lt, f16, e->heads, 8200, 1024, e->xf, nr, e->logits, 0.f, nr);
     k_score(e->logits, cfg ? e->logits + (size_t)T * 8200 : NULL, T, p->guidance, p->layer_penalty,
             p->position_temperature, p->seed, e->step, probe ? NULL : e->tok, e->pred, e->score, s);
     if (!probe) k_select(e->score, e->pred, T, e->sched, e->step, e->tok, s);
 }
 
-/* generate's schedule: how many tokens each step reveals */
+/* Fill the reveal counts and return the number of steps through the last reveal. */
 static int schedule(pv_engine *e, int T, int num_step, int *k) {
     if (num_step < 1 || num_step > 64) return -1;
     const double *ts = e->ts + (size_t)num_step * 65;
     long total = (long)T * 8, rem = total;
+    int active = 0;
     for (int s = 0; s < num_step; s++) {
         long n = s == num_step - 1 ? rem : (long)ceil((double)total * (ts[s + 1] - ts[s]));
         if (n > rem) n = rem;
         k[s] = (int)n;
         rem -= n;
+        if (n) active = s + 1;
     }
-    return 0;
+    return active;
 }
 
 /* static rows (text from the mmap, reference audio), initial target and schedule on the GPU */
 static int prepare(pv_engine *e, const int32_t *ids, int n_txt, const int32_t *codes, int R, int T,
-                   const int32_t *state, const pv_params *p, int *Mo, char *err, size_t errlen) {
+                   const int32_t *state, const pv_params *p, int *Mo, int *active, char *err, size_t errlen) {
     if (T < 1 || n_txt < 1 || R < 0) {
         snprintf(err, errlen, "invalid input (T %d, text %d, ref %d)", T, n_txt, R);
         return -1;
@@ -422,55 +408,65 @@ static int prepare(pv_engine *e, const int32_t *ids, int n_txt, const int32_t *c
         return -1;
     }
     int k[64];
-    if (schedule(e, T, p->num_step, k)) {
+    int steps = schedule(e, T, p->num_step, k);
+    if (steps < 0) {
         snprintf(err, errlen, "num_step %d out of 1..64", p->num_step);
         return -1;
     }
     if (ensure_arena(e, M, T, R, err, errlen)) return -1;
     cudaStream_t s = e->st;
-    /* static rows: text (table in the mmap) and reference audio */
-    float *hs;
-    CK(cudaMallocHost((void **)&hs, (size_t)n_txt * 1024 * 4));
+    /* CUDA stages these short uploads internally. Pinning and unpinning host pages
+       per utterance costs more than copying the prompt. */
+    size_t text_bytes = (size_t)n_txt * PV_D * sizeof(float);
+    size_t ref_bytes = (size_t)R * PV_C * sizeof(int32_t);
+    size_t target_bytes = (size_t)T * PV_C * sizeof(int32_t);
+    float *hs = malloc(text_bytes + ref_bytes + target_bytes);
+    if (!hs) {
+        snprintf(err, errlen, "out of memory for prompt");
+        return -1;
+    }
     for (int i = 0; i < n_txt; i++) {
         if (ids[i] < 0 || ids[i] >= 151676) {
-            cudaFreeHost(hs);
+            free(hs);
             snprintf(err, errlen, "invalid text id: %d", ids[i]);
             return -1;
         }
         if (e->f16) {
             const uint16_t *r = (const uint16_t *)e->embed_host + (size_t)ids[i] * 1024;
-            for (int j = 0; j < 1024; j++) hs[(size_t)i * 1024 + j] = h2f(r[j]);
+            for (int j = 0; j < PV_D; j += 8) {
+                __m128i h = _mm_loadu_si128((const __m128i *)(r + j));
+                _mm256_storeu_ps(hs + (size_t)i * PV_D + j, _mm256_cvtph_ps(h));
+            }
         } else {
             memcpy(hs + (size_t)i * 1024, (const float *)e->embed_host + (size_t)ids[i] * 1024, 4096);
         }
     }
-    CK(cudaMemcpyAsync(e->stat, hs, (size_t)n_txt * 1024 * 4, cudaMemcpyHostToDevice, s));
+    int32_t *ct = (int32_t *)(hs + (size_t)n_txt * PV_D);
+    int32_t *mk = ct + (size_t)R * PV_C;
+    CK(cudaMemcpyAsync(e->stat, hs, text_bytes, cudaMemcpyHostToDevice, s));
     if (R) {
-        int32_t *ct = malloc((size_t)R * 8 * 4); /* [8][R] -> [R][8] */
+        /* [8][R] -> [R][8] */
         for (int c = 0; c < 8; c++)
             for (int r = 0; r < R; r++) ct[r * 8 + c] = codes[(size_t)c * R + r];
-        CK(cudaMemcpyAsync(e->codes, ct, (size_t)R * 8 * 4, cudaMemcpyHostToDevice, s));
+        CK(cudaMemcpyAsync(e->codes, ct, ref_bytes, cudaMemcpyHostToDevice, s));
         k_embed_audio(e->aemb, e->codes, R, e->stat + (size_t)n_txt * 1024, s);
-        CK(cudaStreamSynchronize(s));
-        free(ct);
     }
-    int32_t *mk = malloc((size_t)T * 8 * 4);
     for (int i = 0; i < T * 8; i++) mk[i] = state ? state[i] : PV_MASK;
-    CK(cudaMemcpyAsync(e->tok, mk, (size_t)T * 8 * 4, cudaMemcpyHostToDevice, s));
+    CK(cudaMemcpyAsync(e->tok, mk, target_bytes, cudaMemcpyHostToDevice, s));
     CK(cudaMemcpyAsync(e->sched, k, (size_t)p->num_step * 4, cudaMemcpyHostToDevice, s));
     CK(cudaMemsetAsync(e->step, 0, 4, s));
     k_rope_init(e->inv, Sc, e->rope, s);
     CK(cudaStreamSynchronize(s));
-    free(mk);
-    cudaFreeHost(hs);
+    free(hs);
     *Mo = M;
+    if (active) *active = steps;
     return 0;
 }
 
 int pv_probe(pv_engine *e, const int32_t *ids, int n_txt, const int32_t *codes, int R, int T, const int32_t *state,
              const pv_params *p, int32_t *pred, float *lpmax, char *err, size_t errlen) {
     int M;
-    if (prepare(e, ids, n_txt, codes, R, T, state, p, &M, err, errlen)) return -1;
+    if (prepare(e, ids, n_txt, codes, R, T, state, p, &M, NULL, err, errlen)) return -1;
     pv_params q = *p;
     q.layer_penalty = 0, q.position_temperature = 0;
     step_kernels(e, n_txt + R + T, T, M, n_txt + R, &q, 1);
@@ -483,7 +479,7 @@ int pv_probe(pv_engine *e, const int32_t *ids, int n_txt, const int32_t *codes, 
 int pv_step_from(pv_engine *e, const int32_t *ids, int n_txt, const int32_t *codes, int R, int T, const int32_t *state,
                  int step, const pv_params *p, int32_t *next, char *err, size_t errlen) {
     int M;
-    if (prepare(e, ids, n_txt, codes, R, T, state, p, &M, err, errlen)) return -1;
+    if (prepare(e, ids, n_txt, codes, R, T, state, p, &M, NULL, err, errlen)) return -1;
     CK(cudaMemcpy(e->step, &step, 4, cudaMemcpyHostToDevice));
     step_kernels(e, n_txt + R + T, T, M, n_txt + R, p, 0);
     CK(cudaMemcpyAsync(next, e->tok, (size_t)T * 8 * 4, cudaMemcpyDeviceToHost, e->st));
@@ -494,8 +490,8 @@ int pv_step_from(pv_engine *e, const int32_t *ids, int n_txt, const int32_t *cod
 int pv_generate_tokens(pv_engine *e, const int32_t *ids, int n_txt, const int32_t *codes, int R, int T,
                        const pv_params *p, int32_t *tokens, pv_stats *st, char *err, size_t errlen) {
     double t0 = now_ms();
-    int M;
-    if (prepare(e, ids, n_txt, codes, R, T, NULL, p, &M, err, errlen)) return -1;
+    int M, active;
+    if (prepare(e, ids, n_txt, codes, R, T, NULL, p, &M, &active, err, errlen)) return -1;
     int ns = n_txt + R, Sc = ns + T;
     cudaStream_t s = e->st;
     double t1 = now_ms();
@@ -509,7 +505,9 @@ int pv_generate_tokens(pv_engine *e, const int32_t *ids, int n_txt, const int32_
     const char *trace = getenv("PV_TRACE"); /* debugging: tokens [T][8] after each step */
     FILE *tf = trace ? fopen(trace, "wb") : NULL;
     int32_t *tt = tf ? malloc((size_t)T * 8 * 4) : NULL;
-    for (int i = 0; i < p->num_step; i++) {
+    /* Rounding up the reveal counts can exhaust a short target early. Keep
+       the full trace when debugging, including the unchanged tail. */
+    for (int i = 0; i < (tf ? p->num_step : active); i++) {
         CK(cudaGraphLaunch(ge, s));
         if (tf) {
             CK(cudaMemcpyAsync(tt, e->tok, (size_t)T * 8 * 4, cudaMemcpyDeviceToHost, s));

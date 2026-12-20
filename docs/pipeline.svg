@@ -27,7 +27,7 @@
 
   <!-- Header -->
   <text x="28" y="34" class="sans title">From UTF-8 Text to 24 kHz Audio</text>
-  <text x="28" y="53" class="sans subtitle">Zero Python runtime: C11 frontend + single-process CUDA engine + bit-exact post-processing (RTX 3080 / Zen 3)</text>
+  <text x="28" y="53" class="sans subtitle">C11 frontend + CUDA engine + bit-exact post-processing · Timings from the original RTX 3080 / Zen 3 profile</text>
 
   <!-- Stage 1: Text & Duration -->
   <g transform="translate(26, 76)">
@@ -137,7 +137,7 @@
     <rect width="908" height="122" rx="10" fill="#FFFFFF" stroke="#E2DCD0" stroke-width="1.2"/>
 
     <!-- Left half: Latency bar -->
-    <text x="18" y="24" class="sans sec-label">WHERE TIME GOES · 20.8 s AUDIO (952.7 ms TOTAL, 21.8× REAL-TIME)</text>
+    <text x="18" y="24" class="sans sec-label">ORIGINAL PROFILE · 20.8 s AUDIO (952.7 ms TOTAL, 21.8× REAL-TIME)</text>
     <!-- Stacked bar total width 430px -->
     <g transform="translate(18, 36)">
       <!-- Backbone GEMMs 74.4% -> 320px -->

@@ -148,16 +148,16 @@ static const entry *lookup(const pv_gemm *g, int f16, int N, int K, int mb) {
     return best;
 }
 
-int pv_gemm_run(pv_gemm *g, int f16, const void *W, int N, int K, const void *X, int ldx, int M, void *Y, int ldy,
-                float beta) {
+int pv_gemm_run(pv_gemm *g, int f16, const void *W, int N, int K, const void *X, int M, void *Y, float beta,
+                int tune_M) {
     layouts l;
     cublasLtMatmulDesc_t d = desc_for(g, f16);
-    if (mk_layouts(&l, f16, N, K, ldx, M, ldy)) {
+    if (mk_layouts(&l, f16, N, K, K, M, N)) {
         rm_layouts(&l);
         return -1;
     }
     cublasLtMatmulAlgo_t algo;
-    const entry *e = lookup(g, f16, N, K, (M + PV_GEMM_MSTEP - 1) / PV_GEMM_MSTEP);
+    const entry *e = lookup(g, f16, N, K, (tune_M + PV_GEMM_MSTEP - 1) / PV_GEMM_MSTEP);
     cublasLtMatmulHeuristicResult_t hr;
     int have = e && cublasLtMatmulAlgoCheck(g->lt, d, l.a, l.b, l.c, l.c, &e->algo, &hr) == CUBLAS_STATUS_SUCCESS &&
                hr.workspaceSize <= PV_GEMM_WS;

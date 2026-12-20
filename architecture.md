@@ -27,7 +27,7 @@ The same container format holds prepared voices (`voices/*.pvf`, built once by `
 When [`pv_open`](src/engine.c) maps a `.pvf` file with `mmap(..., MAP_PRIVATE)`, it splits tensors into two classes:
 
 1. **GPU-resident weights (`wdev`)**: All 28 transformer layers, audio embeddings, norms, RoPE inverse frequencies, `audio_heads`, and the entire FP32 DAC decoder are packed into a **single 256-byte-aligned `cudaMalloc` slab** (`974 MiB` for the f16 model). Immediately after each `cudaMemcpy` finishes, `pv_open` calls `madvise(..., MADV_DONTNEED)` on that tensor's file pages so the kernel drops them from the process resident set right away.
-2. **Host-resident tables**: The Qwen3 text embedding table (`151,676 × 1024`, ~310 MB in f16) stays in the read-only `mmap` and never moves to VRAM. During generation, `prepare()` converts only the prompt's `n_txt` rows (typically 30 to 150 tokens) to `float` on the CPU and uploads those rows over PCIe. Tokenizer tables (`tok.*`), duration tables (`dur.*`), and the MaskGIT schedule (`sched.ts`) also stay on the host.
+2. **Host-resident tables**: The Qwen3 text embedding table (`151,676 × 1024`, ~310 MB in f16) stays in the read-only `mmap` and never moves to VRAM. During generation, `prepare()` converts only the prompt's `n_txt` rows (typically 30 to 150 tokens) to `float` on the CPU using F16C in batches of eight for the f16 model, then uploads them over PCIe. One temporary allocation holds text, transposed reference codes and initial target tokens. These small transfers share one stream synchronization and avoid per-utterance host page pinning. Tokenizer tables (`tok.*`), duration tables (`dur.*`), and the MaskGIT schedule (`sched.ts`) also stay on the host.
 
 Opening the model takes **~0.25 s**. Peak host RSS sits at **~844 MiB** (mostly cuBLAS/cuBLASLt libraries and the CUDA driver context), and total process VRAM on the 20.8 s benchmark case is **1,630 MiB** for f16 (`2,578 MiB` for f32).
 
@@ -35,7 +35,7 @@ Opening the model takes **~0.25 s**. Peak host RSS sits at **~844 MiB** (mostly 
 
 Per-call scratch memory lives in two grow-only GPU arenas inside `pv_engine`:
 
-- **Step arena (`ensure_arena`)**: holds the residual stream `h`, normalized activations `xn`, `qkv`, `Q`, `K`, attention output `att`, FFN activations `act`, RoPE table `rope`, target logits, scores, predictions, token grid `tok`, schedule `sched`, and the 4-byte GPU step counter `step`. Notice what is missing in f16 mode: there is **no `e->V` buffer** (attention reads `V` directly from `qkv[:, 3072:]`) and **no `e->gu` buffer** (fused `gu+SwiGLU` computes SwiGLU in shared memory, saving another 18 MiB of VRAM).
+- **Step arena (`ensure_arena`)**: holds the residual stream `h`, normalized activations `xn`, `qkv`, `Q`, `K`, attention output `att`, FFN activations `act`, RoPE table `rope`, target logits, scores, predictions, token grid `tok`, schedule `sched`, and the 4-byte GPU step counter `step`. Notice what is missing in f16 mode: there is **no `e->V` buffer** (attention reads `V` directly from `qkv[:, 3072:]`) and **no `e->gu` buffer** (fused `gu+SwiGLU` computes SwiGLU in registers, saving another 18 MiB of VRAM).
 - **Decoder arena (`ensure_dac`)**: allocates ping-pong activation buffers `dx` and `dy`, the zero-halo Snake buffer `da` (padded by `DAC_P = 27` rows on both ends), and the `audio` output buffer (`960 * T` floats).
 
 Both arenas pad capacity by 25% plus a small margin on reallocation so batch streams (`--jsonl`) allocate once and reuse the buffers across utterances. Calling `pv_warmup()` (or `--warmup T`) moves arena allocation and first-run CUDA driver initialization into startup.
@@ -69,7 +69,7 @@ OmniVoice does not generate audio one frame at a time like an autoregressive lan
 
 The target audio is a grid of **8 codebooks × `T` frames** (`T = 25` frames per second of speech, so a 20.8 s paragraph has `T = 520` frames and `4,160` audio tokens). Every cell starts filled with the mask token (`PV_MASK = 1024`). At each step, a **28-layer bidirectional Qwen3-0.6B** backbone (`D = 1024`, 16 query heads, 8 KV heads of dim 128, 3072-wide SwiGLU FFN) predicts distributions over `1025` classes for all `8 × T` cells at once. The engine locks in the highest-scoring masked cells according to a cosine-like schedule, then runs the next step.
 
-Because attention is **bidirectional**, every position in the prefix (style tags, prompt text, and reference voice tokens) attends to the newly revealed target tokens on every step. There is no KV cache to carry across steps: the entire sequence runs fresh 32 times.
+With **bidirectional attention**, newly revealed tokens can change the hidden states of the text and reference voice. Each step recomputes the prefix keys and values. Only the final layer can skip the prefix queries, because no later layer reads their outputs.
 
 ![MaskGIT progressive unmasking and zero-padding CFG packing](docs/maskgit-cfg.svg)
 
@@ -87,17 +87,19 @@ Hugging Face's reference implementation stacks both into a `[2, Sc]` batch by pa
 - Rows `[0, Sc)` hold the conditional sequence with RoPE positions `0 .. Sc - 1`.
 - Rows `[Sc, Sc + T)` hold the unconditional target with RoPE positions `0 .. T - 1`.
 
-Every RMSNorm and matrix multiply operates on all `M` rows in one contiguous launch. RoPE resets its position counter at row `Sc`, and attention processes the two segments independently with no attention mask at all. After layer 27, only the `2T` target rows (`h[Sc - T .. Sc + T)`) enter the final RMSNorm and `audio_heads` projection (`1024 → 8200`).
+RoPE resets its position counter at row `Sc`, and attention processes the two segments independently. The first 27 layers update all `M` rows. In layer 28, every key and value still contributes to attention, but the prefix outputs have no downstream consumers. Attention starts its conditional queries at `Sc - T`. Only the contiguous target rows go through the output projection, feed-forward network, final RMSNorm and `audio_heads`. That leaves `2T` rows with CFG or `T` without it.
+
+The last layer selects the residual GEMM algorithms using the original `M` bucket, then validates them with the actual row count. This preserves the tuned split-K reduction order when the algorithms are supported. A change in rounding here can affect later MaskGIT decisions.
 
 ### One CUDA graph, zero host sync
 
-Inside [`pv_generate_tokens`](src/engine.c), the host captures a single step (`step_kernels`) into a `cudaGraph_t` once per utterance and replays it 32 times with `cudaGraphLaunch`:
+Inside [`pv_generate_tokens`](src/engine.c), the host captures a single step (`step_kernels`) into a `cudaGraph_t` once per utterance and calls `cudaGraphLaunch` once per active step. The default schedule uses up to 32 steps.
 
 ```text
 prepare() [once] ──▶ k_rope_init + upload static prefix + init tok=MASK + step=0
                            │
         ┌──────────────────▼──────────────────┐
-        │   CUDA Graph (replayed 32 times)    │
+        │   CUDA Graph (up to 32 replays)     │
         │  k_embed                            │
         │  28 × (RMSNorm → QKV → RoPE → Attn  │
         │        → O → RMSNorm → gu+SwiGLU    │
@@ -108,7 +110,9 @@ prepare() [once] ──▶ k_rope_init + upload static prefix + init tok=MASK + 
         └─────────────────────────────────────┘
 ```
 
-Nothing returns to the CPU between steps. The step index `*stepp`, the reveal schedule `sched[32]` (computed from PyTorch's stored `sched.ts` table because vectorized `linspace` rounds slightly differently from scalar division), and the evolving token grid `tok[T][8]` all live in device memory.
+With tracing disabled, nothing returns to the CPU between steps. The step index `*stepp`, the reveal schedule `sched[32]` (computed from PyTorch's stored `sched.ts` table because vectorized `linspace` rounds slightly differently from scalar division), and the evolving token grid `tok[T][8]` all live in device memory.
+
+On very short targets, rounding up the reveal counts can exhaust the masks early. The host skips trailing graph launches whose scheduled count is zero. When `PV_TRACE` is set, each requested step still produces a trace record.
 
 ### Scoring, deterministic noise, and single-block radix top-k
 
@@ -121,7 +125,7 @@ Two small kernels close each step on the GPU in under `80 µs` combined:
 
 ## 4. Breaking the GeForce `sm_86` Precision Wall
 
-Backbone matrix multiplications account for **77% of every MaskGIT step**. Making `pure-voice` genuinely fast meant confronting a quirk specific to consumer Ampere GPUs.
+In the original 20.8 s profile, backbone matrix multiplications accounted for **77% of the time per MaskGIT step**. Making `pure-voice` genuinely fast meant confronting a quirk specific to consumer Ampere GPUs.
 
 On datacenter A100 (`sm_80`), FP16 Tensor Core MMA with FP32 accumulation runs at full speed. On GeForce RTX 3080 (`sm_86`), NVIDIA throttles `HMMA.16816.F32` to **half rate**:
 
@@ -151,23 +155,18 @@ The answer is **two-level accumulation** (`gemm_h16f32_k` in [`src/kernels.cu`](
 
 ![Breaking the GeForce sm_86 precision wall with two-level HMMA and fused SwiGLU](docs/two-level-gemm.svg)
 
-Every detail of `gemm_h16f32_k<64, 128, 32, 64, 2, FUSED_SWIGLU>` is tuned around the RTX 3080 SM budget:
+Every detail of `gemm_h16f32_k<64, 128, 32, 32, 2, FUSED_SWIGLU>` is tuned around the RTX 3080 SM budget:
 
-- **Tile & occupancy**: `BM = 64`, `BN = 128`, `BK = 64` with 4 warps (128 threads, `WM = 32`, `WN = 64`). Two `cp.async.cg` double-buffered stages use `2 × (64 + 128) × 64 × 2 = 48 KB` of shared memory, fitting **2 threadblocks per SM** under the 100 KB `sm_86` SMEM carveout with **0 register spills** (194 regs for `qkv`, 204 regs for fused `gu+SwiGLU`).
-- **Swizzle-invariant addressing**: Shared memory stores 16-byte chunks with `swz64(row, ch) = row * 64 + ((ch ^ (row & 7)) << 3)`, giving completely bank-conflict-free `ldmatrix.x4` loads. Because `ROW_STEP = 16` is a multiple of 8, `(row + 16) & 7 == row & 7`, so loading the next row block in a stage is just a constant byte offset (`+ ROW_STEP_BYTES`), eliminating address-generation ALU stalls in the inner loop.
-- **L2 locality**: CTAs launch in N-major stripes of width `SWN = 4`, keeping activation slices `X` warm in L2 while streaming weights `W` once.
-- **Coalesced SMEM epilogue**: For `qkv` (`FUSED_SWIGLU = false`), warps convert their FP32 accumulators to `__half2` in padded shared memory (`EP_STR = 136`), then stream coalesced 16-byte `uint4` stores to global memory at **65.9 to 68.6 TFLOPS** (above the 62.3 TFLOPS FP32-acc hardware cap!).
+- **Tile & occupancy**: `BM = 64`, `BN = 128`, `BK = 64` with 8 warps (256 threads, `WM = 32`, `WN = 32`). Two `cp.async.cg` double-buffered stages use `2 × (64 + 128) × 64 × 2 = 48 KB` of shared memory, fitting **2 threadblocks per SM** under the 100 KB `sm_86` SMEM carveout with **0 register spills** (115 regs for `qkv`, 116 regs for fused `gu+SwiGLU`).
+- **Swizzle-invariant addressing**: Shared memory stores 16-byte chunks with `swz64(row, ch) = row * 64 + ((ch ^ (row & 7)) << 3)`, giving completely bank-conflict-free `ldmatrix.x4` loads. Because `ROW_STEP = 32` is a multiple of 8, `(row + 32) & 7 == row & 7`, so loading the next row block in a stage is just a constant byte offset (`+ ROW_STEP_BYTES`), eliminating address-generation ALU stalls in the inner loop.
+- **L2 locality**: CTAs launch in N-major stripes of width 4 on a two-dimensional grid, keeping activation slices `X` warm in L2 while streaming weights `W` once.
+- **Coalesced SMEM epilogue**: For `qkv` (`FUSED_SWIGLU = false`), warps convert their FP32 accumulators to `__half2` in padded shared memory (`EP_STR = 136`), then stream coalesced 16-byte `uint4` stores to global memory.
 
 ### Fusing `gu` and FP32 SwiGLU
 
 In Qwen3's FFN, `gu` projects `1024 → 6144` (3072 gate columns followed by 3072 up columns), and `swiglu` immediately consumes both halves to produce `act` (`[M, 3072]`). Writing a `6144`-column intermediate buffer to DRAM just to read it right back is pure waste.
 
-When `FUSED_SWIGLU = true`, each CTA loads **64 gate columns** into the first half of SMEM (`B`) and the matching **64 up columns** into the second half. At the epilogue, instead of rounding to FP16, the warps stage all `64 × 128` results in **FP32** inside shared memory (`EP_STR = 132` floats = `33.8 KB`), compute `g / (1.0f + expf(-g)) * u` in full FP32, and write coalesced `uint4` FP16 directly to `e->act`:
-
-- Eliminates 28 `k_swiglu` kernel launches per step.
-- Cuts FFN intermediate DRAM writes in half and removes `e->gu` from the step arena (**-18 MiB VRAM**).
-- Runs at **67.7 TFLOPS** including the activation.
-- Skipping intermediate FP16 quantization before `SiLU` actually makes `pure-voice` f16 *more* accurate than the unfused version on `tests/ref16`.
+Each block loads 64 gate and 64 up columns. A warp computes 16 gate columns and their 16 matching up columns, keeping each pair in the same lane. The epilogue applies `g / (1.0f + expf(-g)) * u` in FP32 and writes the result directly as `__half2`. This removes the exchange of 8,192 FP32 values through shared memory and two block barriers. It also keeps the original accumulation order and rounds to FP16 only after the activation.
 
 ### Why `o`, `down`, and `heads` stay in tuned cuBLASLt
 
@@ -179,13 +178,13 @@ Keeping `o`, `down`, and `heads` in **cuBLASLt `CUBLAS_COMPUTE_32F`** ([`src/gem
 - Every candidate runs against a poisoned output buffer (`0x3e` bytes to catch broken `beta = 0` or `beta = 1` implementations) and must match the cuBLAS heuristic within `5e-3` of peak before entering `models/omnivoice-f16.pvf.tune`.
 - For f16-out shapes (`mode = 2`), reduction is forced to strict `CUBLASLT_REDUCTION_SCHEME_COMPUTE_TYPE` (FP32) rather than FP16 workspace reduction.
 
-The result is **100% bit-exact determinism** across repeated runs, clean uniform code across all 28 layers with zero per-layer special cases, and `47 to 51 TFLOPS` on the tall-skinny `N = 1024` reductions.
+The result is **100% bit-exact determinism** across repeated runs and `47 to 51 TFLOPS` on the tall-skinny `N = 1024` reductions.
 
 ---
 
 ## 5. Custom FlashAttention and Precomputed RoPE
 
-Attention accounts for **16.8% of a step** (`4.71 ms` across 28 layers on the 20.8 s case). Because OmniVoice uses **Grouped-Query Attention (GQA 2:1)** with 16 query heads sharing 8 key/value heads of dimension 128, a naive one-head-per-block kernel reads every `K` and `V` tile from DRAM twice.
+In the original 20.8 s profile, attention took **16.8% of a step** (`4.71 ms` across 28 layers). Because OmniVoice uses **Grouped-Query Attention (GQA 2:1)** with 16 query heads sharing 8 key/value heads of dimension 128, a naive one-head-per-block kernel reads every `K` and `V` tile from DRAM twice.
 
 ### Precomputed RoPE and zero-copy `V`
 
@@ -196,16 +195,16 @@ Two cleanups happen before attention even launches:
 
 ### Inside `attn_f16_k`
 
-![Custom FlashAttention attn_f16_k with GQA 2:1 and 3-tile ping-pong](docs/flash-attention.svg)
+![Custom FlashAttention attn_f16_k with GQA 2:1 and three rotating tiles](docs/flash-attention.svg)
 
-`attn_f16_k` ([`src/kernels.cu`](src/kernels.cu)) packs four ideas into 128 threads and `48 KB` of shared memory (again hitting **2 blocks/SM** with **0 register spills**, 209 regs):
+`attn_f16_k` ([`src/kernels.cu`](src/kernels.cu)) packs four ideas into 128 threads and `48 KB` of shared memory (again hitting **2 blocks/SM** with **0 register spills**, 206 regs):
 
 - **GQA 2:1 head pairing**: One threadblock serves a single KV head `kvh` (`0..7`), assigning Warps 0–1 to 32 query rows of head `2*kvh` and Warps 2–3 to the same 32 query rows of head `2*kvh + 1`. Both query heads share every `K` and `V` load, cutting KV memory traffic in half.
-- **3-buffer `cp.async` ping-pong (`buf0`, `buf1`, `buf2`)**: Each buffer holds a `[64][128]` FP16 tile (`16 KB`), XOR-swizzled by `row & 7` for bank-free `ldmatrix`. At startup, `buf0` stages `Q` into thread registers (`qa[8][4]`) and is immediately repurposed as the `V[kt]` staging buffer. Meanwhile `buf1` and `buf2` ping-pong `K[kt]` and `K[kt+1]`, overlapping `cp.async.cg` of `V[kt]` with `Q @ K^T` and overlapping `K[kt+1]` with `P @ V`. `load_v` pulls straight from `qkv[:, 3072:]` with zero intermediate copy.
+- **Three rotating buffers**. Each holds one XOR-swizzled `[64][128]` FP16 tile. The kernel stages Q and the first K together, then starts reading V while Q moves to registers. During softmax it fetches the next K into the free buffer. After all warps finish reading the current K, its buffer receives the next V while the Tensor Cores compute `P @ V`. The three buffers rotate roles at the tile boundary.
 - **Mixed-precision `Q @ K^T` (FP32) + `P @ V` (FP16→FP32)**: Attention logits (`Q @ K^T`) and online base-2 softmax (`sl2 = log2(e) / sqrt(128)`, `exp2f`, running `m` and `l`) stay strictly in FP32 so exponential tails never lose accuracy. For `P @ V`, however, every probability in `P` lies in `[0, 1]` and each tile only sums 64 keys, so there are no cancelling outliers. Accumulating each 64-key `P @ V` tile with the 2×-throughput `mma16816_f16` instruction and immediately folding it into the running FP32 output via `fmaf(o, alpha, oh)` buys a huge speed jump with virtually zero numerical drift.
 - **LPT wave scheduling**: Because the conditional segment (`L = Sc`) is much longer than the unconditional segment (`L = T`), launching grid `dim3(8, tiles_c + tiles_u)` puts all long conditional tiles first. The shorter unconditional tiles backfill the tail wave across the 68 SMs, preventing long-pole stalls.
 
-Together, these pushed `attn_f16_k` from `34.4 TFLOPS` (`6.70 ms/step`) to **53.5 TFLOPS** (`4.71 ms/step`) on the 20.8 s case. (The f32 model retains a straightforward FP32 `attn_f32_k` purely for verification.)
+The original kernel profile showed an improvement in `attn_f16_k` from `34.4 TFLOPS` (`6.70 ms/step`) to **53.5 TFLOPS** (`4.71 ms/step`) on the 20.8 s case. (The f32 model retains a straightforward FP32 `attn_f32_k` purely for verification.)
 
 ---
 
@@ -258,9 +257,9 @@ The last half-millisecond runs on the CPU in [`src/post.c`](src/post.c), reprodu
 
 Notice the `#if defined(__FAST_MATH__) #error` guard at the top of `src/post.c` and the inline-assembly `opaque(double)` barrier preventing FMA contraction: a fused multiply-add rounds once instead of twice, which would break 1-ULP parity with NumPy's separate multiply and add.
 
-### Why we verify probes and single steps, not final tokens
+### Checking individual steps against the PyTorch reference
 
-Testing a MaskGIT model by demanding identical final tokens is a trap. Even comparing `f32` against `f32` on the exact same GPU, a `7e-5` tie between two top candidates at step 3 picks a different audio token, which shifts bidirectional attention on step 4 and produces a completely different (still natural-sounding) take by step 32.
+A small rounding difference can change the winning audio token on step 3. Bidirectional attention then sees a different input on step 4, and the two generations can diverge. The reference tests isolate these differences by starting each step from the same token grid. The [paired CLI benchmark](#comparing-two-builds) separately checks whether a change to the C engine preserves the entire WAV.
 
 `make check` therefore validates four independent invariants against a primitive-op PyTorch f32 reference (`bench/ref_omnivoice.py`, itself verified against `OmniVoice.generate()` via `make check-ref`):
 
@@ -273,22 +272,35 @@ Measured results across `tests/ref` (32 steps, 4 cases) and `tests/ref16` (16 st
 
 | Check | `f32` model | `f16` model (default) |
 |---|---|---|
-| Probe: unexplained argmax diffs (`margin > gap`) | `0` (`gap = 1e-3`) | `0 / 8,416` (`gap = 2e-2`) |
-| Probe: mean / max `\|Δ log-prob\|` | `5e-5` / `5.5e-4` | `3.5e-3` / `2.3e-2` (`ref`), `6.9e-3` / `4.2e-2` (`ref16`) |
+| Probe: unexplained argmax diffs (`margin > gap`) | `0` (`gap = 1e-3`) | `0 / 8,416` (`ref`), `10 / 8,416` (`ref16`) at `gap = 2e-2` |
+| Probe: mean / max `\|Δ log-prob\|` | `5e-5` / `5.7e-4` | `3.5e-3` / `2.3e-2` (`ref`), `6.9e-3` / `4.2e-2` (`ref16`) |
 | Step-by-step: unexplained reveals | `0` in all steps | `3 / 8,416` (`0.036%`, `ref`) · `5 / 8,416` (`0.059%`, `ref16`) |
 | Decoder max error / peak | `<= 1.7e-5` | `<= 1.7e-5` |
 | Determinism across repeated runs | 100% bit-exact | 100% bit-exact |
 | Process VRAM (20.8 s case) | `2,578 MiB` | `1,630 MiB` |
-| Text frontend (`tests/text_check.py`) | 52,901 corpus + 16.7M sweep cases, 0 diffs | same |
-| Post-processing (`tests/post_check.py`) | 2,202 bit-identical + 266 byte-identical WAVs | same |
+| Text frontend (`tests/text_check.py`) | 52,901 cases in `make check`, 0 differences | same |
+| Post-processing (`tests/post_check.py`) | 2,202 bit-identical results and 286 byte-identical WAV files | same |
 
 ---
 
 ## 8. Performance Profile and Codebase Map
 
-### End-to-end warm latency
+### Comparing two builds
 
-Back-to-back median of 7 warm runs (`--bench tests/ref -n 7`, 8.8 s reference voice, 32 steps, guidance 2, same desktop GPU background load):
+[The CLI comparison](bench/compare_engine.py) runs both binaries on the same four texts with the same seeds and a shared tuning table. Each process loads the model once. The script discards the first pair for each text, alternates which build runs first, compares every WAV byte for byte and reports median generation time. This includes text processing and post-processing and excludes model loading and WAV file I/O.
+
+The following comparison used an RTX 3080, the f16 model, the Lucas reference voice, 32 steps, guidance 2 and nine measured pairs per text. Both builds produced byte-identical WAVs on every run.
+
+| Target length | Baseline (`5d2adde`) | Optimized | Latency reduction |
+|---:|---:|---:|---:|
+| 1.6 s | 265.5 ms | 256.9 ms | 3.2% |
+| 5.6 s | 385.1 ms | 372.3 ms | 3.3% |
+| 14.1 s | 632.8 ms | 623.4 ms | 1.5% |
+| 20.8 s | 924.7 ms | 905.7 ms | 2.1% |
+
+### Original warm latency profile
+
+The original profile below used `--bench tests/ref -n 7` with an 8.8 s reference voice, 32 steps and guidance 2. It starts with tokenized inputs and adds the separate medians for token generation and decoding. Use the paired comparison above to measure the change in end-to-end latency.
 
 | Case | Audio length | `T` / `Sc` / `M` | HF fp16 (Python) | `pure-voice` f16 | Step time | Decoder |
 |---|---:|---|---:|---:|---:|---:|
@@ -297,7 +309,7 @@ Back-to-back median of 7 warm runs (`--bench tests/ref -n 7`, 8.8 s reference vo
 | `case1` | 14.1 s | `353 / 698 / 1051` | 2,000 ms | **654.4 ms** | 19.75 ms | 20.2 ms |
 | `case2` | 20.8 s | `520 / 909 / 1429` | 2,800 ms | **952.7 ms** | 28.85 ms | 27.3 ms |
 
-### Where one step goes (`case2`, `M = 1429`, `28.04 ms` kernel sum)
+### Original step breakdown (`case2`, `M = 1429`, `28.04 ms` kernel sum)
 
 | Operation | Implementation | Time / step | Share | Throughput |
 |---|---|---:|---:|---:|
@@ -326,4 +338,5 @@ Back-to-back median of 7 warm runs (`--bench tests/ref -n 7`, 8.8 s reference vo
 | [`tools/purevoice-tune.c`](tools/purevoice-tune.c) | Exhaustive per-GPU cuBLASLt algorithm tuner |
 | [`tools/convert.py`](tools/convert.py), [`tools/tok_tensors.py`](tools/tok_tensors.py), [`tools/pvf.py`](tools/pvf.py) | Hugging Face checkpoint conversion, RVQ folding, calibrated Unicode/BPE tables |
 | [`tools/voice.py`](tools/voice.py) | One-time reference voice extraction (`voices/*.pvf`) |
+| [`bench/compare_engine.py`](bench/compare_engine.py) | Alternating CLI benchmark and byte-for-byte WAV comparison |
 | [`bench/ref_omnivoice.py`](bench/ref_omnivoice.py), [`bench/compare_hf.py`](bench/compare_hf.py) | Primitive-op PyTorch f32 reference, test case generator, Whisper WER benchmark |

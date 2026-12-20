@@ -33,12 +33,12 @@ void k_rope_init(const float *inv, int Sc, float *rope, cudaStream_t s);
 void k_qkv(const void *qkv, int M, int Sc, const float *qn, const float *kn, const float *rope, void *Q, void *K,
            int f16, cudaStream_t s);
 /* Per-sequence bidirectional attention, 16 query heads over 8 K/V heads, scale 1/sqrt(128). V is read directly from
-   qkv[:, 3072:] (stride 4096). out [M][2048]. */
-void k_attn(const void *Q, const void *K, const void *qkv, int M, int Sc, void *out, int f16, cudaStream_t s);
+   qkv[:, 3072:] (stride 4096). Only writes out[first:M][2048], keeping the full K/V context. */
+void k_attn(const void *Q, const void *K, const void *qkv, int M, int Sc, int first, void *out, int f16, cudaStream_t s);
 /* out[r][i] = T(silu(gu[r][i]) * gu[r][3072 + i]), gu T-typed, math in f32 */
 void k_swiglu(const void *gu, int M, void *out, int f16, cudaStream_t s);
 /* Two-level HMMA.16816.F16 -> f32 GEMMs (f16 model): uses the 2x-throughput FP16 Tensor Core path on sm_86 with
-   periodic f32 promotion to avoid long-K FP16 drift. Requires K % 128 == 0, N % 128 == 0 (N_out % 64 == 0). */
+   periodic f32 promotion to avoid long-K FP16 drift. Requires K % 128 == 0, N % 512 == 0 (N_out % 256 == 0). */
 void k_gemm_h_f16(const void *W, int N, int K, const void *X, int M, void *Y, cudaStream_t s);
 void k_gemm_gu_swiglu_f16(const void *W, int N_out, int K, const void *X, int M, void *act, cudaStream_t s);
 
